@@ -76,24 +76,25 @@ Grafana is at <http://localhost:3000> (admin / admin) → Explore → Tempo.
 From a local run with Gemini and Twilio faked, so the **shape** is real but the timings are not:
 
 ```
-webhook twilio.inbound                     95 ms   outcome=accepted
-└─ invoke_agent dementia-assistant        766 ms   intent=general_qa  decided_by=fallthrough
-   ├─ outbound.typing_indicator           205 ms
-   ├─ context.retrieve                     20 ms   medications=0 events=0 emails=0 history=0
-   ├─ gemini.call                         411 ms   rate_limit_wait_ms=0
+webhook twilio.inbound                     27 ms   outcome=accepted
+└─ invoke_agent dementia-assistant        528 ms   intent=general_qa  decided_by=fallthrough
+   ├─ outbound.typing_indicator           200 ms   (alongside the steps below)
+   ├─ context.retrieve                      8 ms   medications=0 events=0 emails=0 history=0
+   ├─ gemini.call                         408 ms   rate_limit_wait_ms=0
    │  └─ generate_content gemini-flash…   400 ms   in=900 out=200 (180 of it thinking)
    ├─ guardrail unlisted_medication         0 ms   passed
-   └─ outbound.send                       100 ms   throttle_wait_ms=0
+   └─ outbound.send                       101 ms   throttle_wait_ms=0
 ```
 
-**Where a slow reply hides.** Three waits are self-imposed and looked like "Gemini is slow" before:
+**Where a slow reply hides.** Two waits are self-imposed and looked like "Gemini is slow" before:
 
 - `app.gemini.rate_limit_wait_ms` — our own 8-requests-per-minute limiter, shared by **all**
   users. Once it is empty, each call queues for up to ~7.5 s.
 - `app.outbound.throttle_wait_ms` — the 3-second gap between sends. A voice reply is two sends.
-- `outbound.typing_indicator` — awaited before any work starts, with a 5 s timeout.
 
-`gen_ai.usage.reasoning.output_tokens` is a fourth: thinking tokens the patient waits for and
+`outbound.typing_indicator` is not one of them. It runs alongside the reply and may end after it.
+
+`gen_ai.usage.reasoning.output_tokens` is a third: thinking tokens the patient waits for and
 nobody reads. `ai_usage.output_tokens` in Postgres does not include them, so it undercounts.
 
 ---

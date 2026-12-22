@@ -50,7 +50,8 @@ async def _dispatch(
 ) -> None:
     # Fired once here (not per-pipeline) so every kind - text, voice, image,
     # etc. - shows "typing..." while the slow work (Gemini, STT, OCR) runs.
-    await outbound.send_typing_indicator(inbound.message_sid)
+    # Not awaited: nothing below may wait for it, least of all an SOS.
+    outbound.start_typing_indicator(inbound.message_sid)
 
     if is_demo_new_patient:
         # DEMO_MODE requirement 3+4: the profile was already cloned
