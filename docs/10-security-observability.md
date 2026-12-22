@@ -110,9 +110,9 @@ field over 200 chars. Do not rely on developers remembering — the demo will be
 
 ### Correlation
 
-A `request_id` per webhook, propagated to every log line in that message's lifecycle, including
-across the async handoff to the worker. Without it, tracing one message through six pipeline
-stages in a shared log stream is impractical.
+A `trace_id` per webhook, on every log line in that message's lifecycle, including across the
+async handoff to the worker. It is the same id the tracing backend uses (docs/18). Without it,
+tracing one message through six pipeline stages in a shared log stream is impractical.
 
 ### Audit log
 
@@ -123,12 +123,13 @@ notification, data deletion. Queryable, retained, never deleted by the cleanup j
 ### Monitoring
 
 - `/health` for Railway's health check.
-- `/metrics` returning counters: inbound/outbound counts, per-pipeline latency percentiles,
-  Gemini tokens and 429 rate, queue depth, failed sends, scheduler last-run timestamps.
+- Traces and metrics pushed over OpenTelemetry: per-turn and per-step latency, routing
+  decisions, Gemini tokens and errors, guard blocks, queue depth, failed sends, scheduler
+  last-run timestamps. Built as a push rather than the `/metrics` page first planned here,
+  because nothing on Railway would scrape it. See docs/18.
 - **Queue depth and scheduler last-run are the two numbers to watch.** Both failing silently
   is the realistic failure mode.
-- `DEFERRED`: Sentry, Prometheus, uptime pinger. A `/metrics` page you check manually is
-  proportionate for a demo. Add an uptime pinger the day before if you want to sleep.
+- `DEFERRED`: Sentry, uptime pinger. Add an uptime pinger the day before if you want to sleep.
 
 ---
 

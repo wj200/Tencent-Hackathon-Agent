@@ -1,6 +1,7 @@
 import uuid
 
 from app.channels import outbound
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.location import LocationPing
 from app.db.models.user import User
@@ -44,6 +45,7 @@ async def handle(
 
         pending_sos = await sos.find_pending_location_request(session, user_id)
         if pending_sos is not None:
+            telemetry.record_intent("sos_location_followup")
             reply = await sos.trigger(
                 session,
                 user=user,

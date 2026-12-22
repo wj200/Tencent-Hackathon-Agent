@@ -1,12 +1,14 @@
 import asyncio
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.twilio_whatsapp import provider
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.security import generate_media_token
@@ -41,6 +43,30 @@ async def _throttle() -> None:
         _last_send_at = time.monotonic()
 
 
+async def _send_via_twilio(
+    send_type: str, send: Callable[[], Awaitable[str]], *, user_id: uuid.UUID | None = None
+) -> str:
+    """Throttle, then the Twilio call, timed as one step. `user_id` is the
+    recipient, None for a third party (send_urgent)."""
+    with telemetry.span(
+        "outbound.send",
+        kind=telemetry.SpanKind.CLIENT,
+        attributes={"app.outbound.type": send_type},
+    ) as span:
+        queued_at = time.monotonic()
+        await _throttle()
+        waited_ms = int((time.monotonic() - queued_at) * 1000)
+        telemetry.set_attributes(span, {"app.outbound.throttle_wait_ms": waited_ms})
+        try:
+            sid = await send()
+        except Exception:
+            telemetry.record_outbound(send_type, "failed")
+            raise
+        telemetry.set_attributes(span, {"app.message.sid": sid})
+        telemetry.record_outbound(send_type, "sent", user_id=user_id)
+        return sid
+
+
 async def _send_free_form(
     session: AsyncSession,
     user: User,
@@ -49,8 +75,9 @@ async def _send_free_form(
     *,
     meta: dict | None = None,
 ) -> Message:
-    await _throttle()
-    sid = await provider.send_text(user.phone_e164, body)
+    sid = await _send_via_twilio(
+        "text", lambda: provider.send_text(user.phone_e164, body), user_id=user.id
+    )
     message = await conversation_service.record_outbound_message(
         session, user=user, conversation_id=conversation_id, channel_sid=sid, body=body, meta=meta
     )
@@ -83,6 +110,7 @@ async def send_text(
     session.add(OutboundQueueEntry(user_id=user.id, body=body, status="awaiting_window"))
     await session.flush()
     logger.info("outbound_queued_awaiting_window", user_id=str(user.id))
+    telemetry.record_outbound("text", "queued")
     return None
 
 
@@ -114,14 +142,17 @@ async def send_reminder(
             user_id=str(user.id),
             reminder_id=str(reminder.id),
         )
+        telemetry.record_outbound("template", "failed")
         return None
 
-    await _throttle()
+    template_sid = settings.twilio_appointment_template_sid
     try:
-        sid = await provider.send_template(
-            user.phone_e164,
-            settings.twilio_appointment_template_sid,
-            {"1": template_when, "2": template_what},
+        sid = await _send_via_twilio(
+            "template",
+            lambda: provider.send_template(
+                user.phone_e164, template_sid, {"1": template_when, "2": template_what}
+            ),
+            user_id=user.id,
         )
     except Exception:
         logger.exception(
@@ -152,10 +183,13 @@ async def send_audio(
         logger.warning("audio_reply_skipped_window_closed", user_id=str(user.id))
         return None
 
-    await _throttle()
     token = generate_media_token(filename)
     media_url = f"{settings.public_base_url.rstrip('/')}/media/{token}"
-    sid = await provider.send_media(user.phone_e164, media_url, "audio/ogg")
+    sid = await _send_via_twilio(
+        "audio",
+        lambda: provider.send_media(user.phone_e164, media_url, "audio/ogg"),
+        user_id=user.id,
+    )
 
     message = await conversation_service.record_outbound_message(
         session,
@@ -173,7 +207,8 @@ async def send_typing_indicator(message_sid: str) -> None:
     """Not a persisted message and not subject to the throttle/window rules
     above - a side signal on the inbound message, not an outbound send. Kept
     behind this module anyway (CHANNEL-1) so provider access stays in one place."""
-    await provider.send_typing_indicator(message_sid)
+    with telemetry.span("outbound.typing_indicator", kind=telemetry.SpanKind.CLIENT):
+        await provider.send_typing_indicator(message_sid)
 
 
 async def send_urgent(to_phone_e164: str, body: str) -> str | None:
@@ -185,9 +220,8 @@ async def send_urgent(to_phone_e164: str, body: str) -> str | None:
     doesn't persist a `messages` row either - the caller (app/safety/sos.py)
     records the outcome in `sos_events.notified`. Returns the Twilio SID on
     success, None on failure so the caller can try the next contact."""
-    await _throttle()
     try:
-        sid = await provider.send_text(to_phone_e164, body)
+        sid = await _send_via_twilio("urgent", lambda: provider.send_text(to_phone_e164, body))
     except Exception:
         logger.exception("urgent_send_failed")
         return None
@@ -207,6 +241,7 @@ async def flush_awaiting_window(session: AsyncSession) -> int:
         .with_for_update(skip_locked=True)
     )
     entries = list(result.scalars().all())
+    telemetry.record_queue_depth(len(entries))
     if not entries:
         return 0
 

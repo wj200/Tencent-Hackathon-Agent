@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 from app.ai import gemini_client
+from app.core import telemetry
 from app.speech.audio import preprocess_for_stt
 
 
@@ -18,7 +19,8 @@ async def transcribe(raw_path: str, *, pipeline: str, user_id: uuid.UUID | None)
     one call. Returns {"transcript","language","confidence"} or None -
     callers must have a degraded-mode fallback."""
     normalized_path = f"{raw_path}.norm.wav"
-    await preprocess_for_stt(raw_path, normalized_path)
+    with telemetry.span("audio.normalise"):
+        await preprocess_for_stt(raw_path, normalized_path)
     audio_bytes = await asyncio.to_thread(_read_and_delete, normalized_path)
 
     return await gemini_client.transcribe_audio(

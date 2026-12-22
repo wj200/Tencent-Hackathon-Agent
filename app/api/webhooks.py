@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.inbound import parse_inbound
 from app.channels.twilio_whatsapp import provider
+from app.core import telemetry
 from app.core.config import settings
 from app.core.deps import get_db
 from app.core.logging import get_logger
@@ -41,6 +42,22 @@ async def twilio_inbound(
         logger.warning("twilio_signature_invalid")
         return Response(status_code=403)
 
+    # Opened after the signature check, so junk traffic on a public URL can't
+    # generate traces.
+    with telemetry.span("webhook twilio.inbound", kind=telemetry.SpanKind.SERVER) as span:
+        outcome = await _accept_inbound(form, background_tasks, session)
+        telemetry.set_attributes(
+            span,
+            {"app.webhook.outcome": outcome, "app.message.sid": form.get("MessageSid")},
+        )
+    return _empty_twiml()
+
+
+async def _accept_inbound(
+    form: dict, background_tasks: BackgroundTasks, session: AsyncSession
+) -> str:
+    """Persist and enqueue (WEBHOOK-1). Never raises - Twilio retries on any
+    non-200 - so the returned outcome is what says whether it worked."""
     try:
         inbound = parse_inbound(form)
 
@@ -84,11 +101,11 @@ async def twilio_inbound(
         # That's idempotency working, not an error (§10.3).
         await session.rollback()
         logger.debug("twilio_duplicate_message", message_sid=form.get("MessageSid"))
-        return _empty_twiml()
+        return "duplicate"
     except Exception:
         await session.rollback()
         logger.exception("twilio_inbound_processing_failed")
-        return _empty_twiml()
+        return "error"
 
     background_tasks.add_task(
         route_inbound,
@@ -97,9 +114,9 @@ async def twilio_inbound(
         message_id=message.id,
         inbound=inbound,
         is_demo_new_patient=is_demo_new_patient,
+        traceparent=telemetry.current_traceparent(),
     )
-
-    return _empty_twiml()
+    return "accepted"
 
 
 @router.post("/webhooks/twilio/status")

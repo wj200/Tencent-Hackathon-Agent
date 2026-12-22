@@ -2,6 +2,7 @@ import logging
 import sys
 
 import structlog
+from opentelemetry import trace
 
 from app.core.config import settings
 
@@ -33,6 +34,17 @@ _DENYLIST_KEYS = {
 _MAX_FIELD_LEN = 200
 
 
+def _trace_context_processor(logger, method_name, event_dict):
+    """§10.2 Correlation: every line from one message's lifecycle, webhook
+    through worker, carries the same trace_id - and it's the id to paste into
+    the tracing backend to see that message's timeline (docs/18)."""
+    context = trace.get_current_span().get_span_context()
+    if context.is_valid:
+        event_dict["trace_id"] = format(context.trace_id, "032x")
+        event_dict["span_id"] = format(context.span_id, "016x")
+    return event_dict
+
+
 def _redact_processor(logger, method_name, event_dict):
     for key in list(event_dict.keys()):
         if key.lower() in _DENYLIST_KEYS:
@@ -54,6 +66,7 @@ def configure_logging() -> None:
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
+            _trace_context_processor,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
             _redact_processor,

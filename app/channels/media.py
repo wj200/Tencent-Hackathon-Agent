@@ -5,6 +5,7 @@ from pathlib import Path
 import magic
 import requests
 
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.models.media import MAX_MEDIA_SIZE_BYTES
@@ -29,7 +30,8 @@ def _download_sync(media_url: str) -> bytes:
 async def download_media(media_url: str) -> bytes:
     """Twilio media URLs require HTTP Basic auth (AccountSid:AuthToken) to
     fetch (§03 §3.3) - never fetchable anonymously."""
-    content = await asyncio.to_thread(_download_sync, media_url)
+    with telemetry.span("media.download", kind=telemetry.SpanKind.CLIENT):
+        content = await asyncio.to_thread(_download_sync, media_url)
     if len(content) > MAX_MEDIA_SIZE_BYTES:
         raise MediaTooLargeError(f"{len(content)} bytes > {MAX_MEDIA_SIZE_BYTES} cap")
     return content

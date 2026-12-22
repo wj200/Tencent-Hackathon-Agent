@@ -118,7 +118,7 @@ Run `GET /health/deps` and this checklist within an hour of demoing:
 - [ ] Railway credit balance sufficient
 - [ ] Gemini daily quota not already spent by testing
 - [ ] Seed data loaded; at least one calendar event and one email in the next 24h
-- [ ] Scheduler last-run timestamps are recent on `/metrics`
+- [ ] `app.job.last_success` is recent for every job (docs/18)
 - [ ] Phone volume up, notifications on, screen mirroring working
 
 Points 1 and 6 have each killed a hackathon demo before. The 3-day join expiry is silent, and
