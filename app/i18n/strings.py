@@ -1,5 +1,6 @@
 GEMINI_DEGRADED = {
-    "en": "I'm unable to decipher this message. Could you please send the message again? Thank you.",
+    "en": "I'm unable to decipher this message. Could you please send the message again? "
+    "Thank you.",
     "zh-Hans": "我看不懂这条消息，可以请您再发一次吗？谢谢您。",
 }
 

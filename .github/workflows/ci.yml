@@ -1,0 +1,100 @@
+name: CI
+
+# Every branch on push, so there's an answer before a PR exists. PRs run as
+# well, because that tests the merge result rather than the branch alone.
+# The push trigger on main is also what lets Railway hold a deploy until this
+# passes ("Wait for CI", docs/12 §12.4).
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # Never cancel main: Railway may be waiting on that run.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Placeholders. Settings requires these at import, and the tests fake every
+# network edge, so nothing here is a credential or needs to become one.
+env:
+  TWILIO_ACCOUNT_SID: ACci
+  TWILIO_AUTH_TOKEN: ci
+  GEMINI_API_KEY: ci
+  GOOGLE_CLIENT_ID: ci
+  GOOGLE_CLIENT_SECRET: ci
+  GOOGLE_REDIRECT_URI: http://localhost:8000/oauth/google/callback
+  DATABASE_URL: postgresql://postgres:ci@localhost:5432/dementia
+  TOKEN_ENCRYPTION_KEY: Y2ktb25seS1ub3QtYS1yZWFsLWtleS0wMTIzNDU2Nzg= # "ci-only-not-a-real-key-..."
+  MEDIA_SIGNING_KEY: ci
+  ADMIN_TOKEN: ci
+  PUBLIC_BASE_URL: http://localhost:8000
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      # alembic/ is left out: applied migrations aren't worth reformatting.
+      - run: ruff check --output-format=github app tests scripts
+      - run: black --check app tests scripts
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services: &postgres
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: dementia
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y libmagic1
+      - run: pip install -r requirements.txt
+      - run: alembic upgrade head
+      - name: Models match migrations
+        run: alembic check
+      - run: pytest --durations=5
+
+  # Tests can pass while the deploy still fails: a missing system package, a
+  # migration that breaks on boot, an import that only the image exercises.
+  # So build what Railway builds and wait for the health check Railway uses.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services: *postgres
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build -t app .
+      - name: Boot and wait for /health
+        run: |
+          env | grep -E '^(TWILIO|GEMINI|GOOGLE|DATABASE_URL|TOKEN_|MEDIA_|ADMIN_|PUBLIC_)' > ci.env
+          docker run -d --name app --network host --env-file ci.env app
+          for _ in $(seq 60); do
+            curl -fsS http://localhost:8000/health && exit 0
+            [ "$(docker inspect -f '{{.State.Running}}' app)" = true ] || break
+            sleep 1
+          done
+          echo "::error::The image did not become healthy"
+          exit 1
+      - name: App log
+        if: always()
+        run: docker logs app

@@ -92,11 +92,11 @@ async def db_session():
 @pytest_asyncio.fixture(autouse=True)
 def stub_twilio_send(monkeypatch):
     """Stub the one method that actually puts bytes on the wire to Twilio.
-    Every other call in outbound.py - the window check, the throttle,
-    persisting the `messages` row and its `meta` - runs for real, since
-    that's what carries the multi-turn flow state most of these tests
-    exist to verify. Returns the list of (to, body) pairs actually "sent",
-    for tests that need to assert who received what."""
+    Every other call in outbound.py - the window check, the throttle (minus
+    its wait, see no_send_throttle_wait), persisting the `messages` row and
+    its `meta` - runs for real, since that's what carries the multi-turn flow
+    state most of these tests exist to verify. Returns the list of (to, body)
+    pairs actually "sent", for tests that need to assert who received what."""
     sent: list[tuple[str, str]] = []
 
     async def _fake_send_text(to: str, body: str) -> str:
@@ -105,6 +105,15 @@ def stub_twilio_send(monkeypatch):
 
     monkeypatch.setattr(twilio_whatsapp.provider, "send_text", _fake_send_text)
     return sent
+
+
+@pytest_asyncio.fixture(autouse=True)
+def no_send_throttle_wait(request, monkeypatch):
+    """The gateway really sleeps 3s between sends, which was ~5 of this
+    suite's 5.5 minutes. The throttle code still runs, it just has nothing to
+    wait for; test_outbound_throttle.py covers the actual spacing."""
+    if request.node.path.name != "test_outbound_throttle.py":
+        monkeypatch.setattr("app.channels.outbound.THROTTLE_SECONDS", 0.0)
 
 
 @pytest_asyncio.fixture(autouse=True)

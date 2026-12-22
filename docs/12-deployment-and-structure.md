@@ -126,11 +126,24 @@ path it did before this feature existed.
 
 ## 12.4 Deployment pipeline
 
-1. Push to `main` on GitHub.
-2. Railway auto-deploys — builds the Dockerfile, runs migrations, health-checks, cuts over.
-3. Rollback is one click in the Railway UI if the health check fails.
+1. Push a branch. GitHub Actions (`.github/workflows/ci.yml`) runs three jobs:
 
-Optional GitHub Actions on PR: `ruff`, `black --check`, `pytest`. Worth the ten minutes.
+   | Job | Catches |
+   |---|---|
+   | `lint` | `ruff` and `black` on `app`, `tests`, `scripts` |
+   | `test` | `pytest` on real Postgres, and models that no longer match the migrations |
+   | `image` | A Dockerfile that won't build, or an app that won't migrate, boot and answer `/health` |
+
+2. Merge to `main`. The same jobs run on the merge.
+3. Railway auto-deploys — builds the Dockerfile, runs migrations, health-checks, cuts over.
+4. Rollback is one click in the Railway UI if the health check fails.
+
+**CI only reports; it does not block a deploy until you switch that on.** In Railway → `api`
+service → Settings, turn on **Wait for CI**. Check it again after using Railway's *Redeploy*
+button, which has been reported to switch it back off.
+
+To run the same checks locally: `pip install -r requirements-dev.txt`, then `ruff check app tests
+scripts`, `black --check app tests scripts` and `pytest`.
 
 **Do not deploy during the demo window.** Railway's cutover drops in-flight requests and
 restarts the scheduler. Freeze deploys an hour before.

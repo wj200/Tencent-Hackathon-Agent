@@ -1,0 +1,4 @@
+# CI lint tools. Pinned because a new black or ruff release can fail an
+# untouched codebase. Kept out of requirements.txt so they stay out of the image.
+black==26.12.0
+ruff==0.17.8
