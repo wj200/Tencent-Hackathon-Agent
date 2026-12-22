@@ -32,7 +32,7 @@ logger = get_logger(__name__)
 # doc_kind values (per _DOCUMENT_PROMPT in gemini_client.py) that can carry
 # medication or health-result content that must not reach the patient
 # unguarded - document.py never runs a reply through medication_guard the
-# way _general_qa/_caregiver_qa do (SAFETY-1), so these are routed to the
+# way the agent's own replies do (SAFETY-1), so these are routed to the
 # caregiver instead of shown to the patient at all, rather than shown with
 # a disclaimer attached. discharge_note included since a hospital discharge
 # routinely introduces or changes medications. appointment_letter/other
@@ -234,7 +234,7 @@ async def handle(
         if user.role == "patient" and result["doc_kind"] in _MEDICATION_RELEVANT_DOC_KINDS:
             # Routed to the caregiver instead of shown to the patient at
             # all - document.py's reply never passes through
-            # medication_guard the way _general_qa/_caregiver_qa do
+            # medication_guard the way the agent's own replies do
             # (SAFETY-1), so a genuine prescription's AI summary reaching
             # the patient directly would be unguarded. The caregiver gets
             # the actual content and can act without the patient relaying
@@ -247,7 +247,7 @@ async def handle(
             # caregiver's OWN caregiver (never found) and the caregiver
             # would be told "I've saved this and let your caregiver know" -
             # nonsensical sent to the trusted party. A caregiver already has
-            # full access (same as _caregiver_qa), so they just see the
+            # full access (same as through the agent), so they just see the
             # summary directly, same as before this change.
             await _notify_caregiver_of_document(
                 session,

@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.base import InboundMessage
@@ -9,6 +9,11 @@ from app.db.models.message import Conversation, Message
 from app.db.models.user import User
 
 CONVERSATION_IDLE_DAYS = 7
+
+# Set on an outbound message's `meta` when it carried a health record, the home
+# address or a medication reminder. ai/context.py then leaves its text out of
+# later prompts, so the model looks it up again rather than quoting history.
+PRIVATE_ANSWER_KEY = "private_answer"
 
 
 async def get_or_create_user(
@@ -106,7 +111,13 @@ async def get_recent_messages(
     limit: int = 6,
     exclude_message_id: uuid.UUID | None = None,
 ) -> list[Message]:
-    query = select(Message).where(Message.conversation_id == conversation_id)
+    """The last few turns, for the prompt. A voice reply is stored as a text row
+    plus an audio row with the same words (CHANNEL-2); the audio one is left
+    out, or it would use up history and carry text its twin marks private."""
+    query = select(Message).where(
+        Message.conversation_id == conversation_id,
+        or_(Message.direction == "inbound", Message.kind != "audio"),
+    )
     if exclude_message_id is not None:
         query = query.where(Message.id != exclude_message_id)
     query = query.order_by(Message.created_at.desc()).limit(limit)

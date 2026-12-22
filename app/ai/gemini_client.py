@@ -4,6 +4,7 @@ import random
 import re
 import time
 import uuid
+from dataclasses import dataclass, field
 
 from google import genai
 from google.genai import types
@@ -89,6 +90,15 @@ async def _log_usage(
         logger.exception("ai_usage_log_failed")
 
 
+def _visible_text(response) -> str:
+    """The words meant for the user. Not `response.text`, which logs a warning
+    whenever a function call is also present."""
+    candidates = response.candidates or []
+    content = candidates[0].content if candidates else None
+    parts = (content.parts if content else None) or []
+    return "".join(part.text for part in parts if part.text and not part.thought)
+
+
 async def _call_model(
     *,
     system_prompt: str,
@@ -97,6 +107,7 @@ async def _call_model(
     model: str,
     user_id: uuid.UUID | None,
     timeout_seconds: int,
+    tool_config: dict | None = None,
 ):
     """Shared retry/timeout/rate-limit/usage-logging core - the only place
     that actually calls the Gemini SDK (§12: THE ONLY MODULE THAT CALLS
@@ -118,6 +129,7 @@ async def _call_model(
             model=model,
             user_id=user_id,
             timeout_seconds=timeout_seconds,
+            tool_config=tool_config,
         )
 
 
@@ -129,7 +141,9 @@ async def _request_with_retries(
     model: str,
     user_id: uuid.UUID | None,
     timeout_seconds: int,
+    tool_config: dict | None,
 ):
+    config = types.GenerateContentConfig(system_instruction=system_prompt, **(tool_config or {}))
     for attempt in range(1, MAX_ATTEMPTS + 1):
         start = time.monotonic()
         try:
@@ -138,7 +152,7 @@ async def _request_with_retries(
                     _client.aio.models.generate_content(
                         model=model,
                         contents=contents,
-                        config=types.GenerateContentConfig(system_instruction=system_prompt),
+                        config=config,
                     ),
                     timeout=timeout_seconds,
                 )
@@ -199,7 +213,7 @@ async def _request_with_retries(
                 latency_ms=latency_ms,
                 outcome="success",
             )
-            if not response.text:
+            if not _visible_text(response) and not response.function_calls:
                 # A "successful" call with nothing in it, e.g. blocked by
                 # Gemini's own safety filter - finish_reasons says which.
                 telemetry.record_degraded("gemini_empty")
@@ -208,28 +222,117 @@ async def _request_with_retries(
     return None
 
 
-async def generate_text(
+# --- tool calling -----------------------------------------------------------
+#
+# The agent loop (app/agent/loop.py) works in these types, so this stays the
+# only module that knows what a Gemini message looks like.
+
+
+@dataclass(frozen=True)
+class ToolDeclaration:
+    name: str
+    description: str
+    parameters: dict | None  # JSON Schema
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    name: str
+    args: dict
+    id: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelTurn:
+    text: str
+    calls: list[ToolCall] = field(default_factory=list)
+    # Exactly what the model sent, to hand straight back on the next step.
+    # Gemini 3 signs its function calls and rejects the follow-up with a 400 if
+    # a signature is missing, so never rebuild this from `calls`.
+    content: types.Content | None = None
+
+
+def user_message(text: str) -> types.Content:
+    return types.Content(role="user", parts=[types.Part(text=text)])
+
+
+def tool_results_message(results: list[tuple[ToolCall, dict]]) -> types.Content:
+    """Every result for one ModelTurn, together: Gemini wants all of a step's
+    calls followed by all of its responses, never interleaved."""
+    return types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id=call.id, name=call.name, response=response
+                )
+            )
+            for call, response in results
+        ],
+    )
+
+
+async def generate_turn(
     *,
     system_prompt: str,
-    user_content: str,
+    messages: list[types.Content],
+    tools: list[ToolDeclaration],
+    allow_tool_calls: bool,
     pipeline: str,
     model: str | None = None,
     user_id: uuid.UUID | None = None,
-) -> str | None:
-    """The only function allowed to call Gemini for plain text generation.
+) -> ModelTurn | None:
+    """One step of a conversation: the model either answers or asks for tools.
+    It never runs one - that's the caller's decision.
 
     Returns None on any failure after retries/timeout — callers must have a
     degraded-mode fallback (every external call has a timeout and a fallback).
     """
+    mode = types.FunctionCallingConfigMode.AUTO
+    if not allow_tool_calls:
+        mode = types.FunctionCallingConfigMode.NONE
     response = await _call_model(
         system_prompt=system_prompt,
-        contents=user_content,
+        contents=messages,
         pipeline=pipeline,
         model=model or settings.gemini_model_main,
         user_id=user_id,
         timeout_seconds=TEXT_TIMEOUT_SECONDS,
+        tool_config={
+            "tools": [
+                types.Tool(
+                    function_declarations=[
+                        types.FunctionDeclaration(
+                            name=tool.name,
+                            description=tool.description,
+                            parameters=(
+                                types.Schema.model_validate(tool.parameters)
+                                if tool.parameters
+                                else None
+                            ),
+                        )
+                        for tool in tools
+                    ]
+                )
+            ],
+            "tool_config": types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(mode=mode)
+            ),
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+        },
     )
-    return response.text if response is not None else None
+    if response is None:
+        return None
+    text = _visible_text(response).strip()
+    calls = [
+        ToolCall(name=call.name or "", args=dict(call.args or {}), id=call.id)
+        for call in response.function_calls or []
+    ]
+    if not allow_tool_calls:
+        calls = []
+    if not text and not calls:
+        return None
+    return ModelTurn(text=text, calls=calls, content=response.candidates[0].content)
 
 
 _TRANSCRIBE_PROMPT = (
@@ -270,7 +373,7 @@ async def transcribe_audio(
     forcing single-language identification the way Whisper would.
 
     Returns {"transcript", "language", "confidence"} or None on failure/
-    unparseable output - same degrade-with-fallback contract as generate_text.
+    unparseable output - same degrade-with-fallback contract as generate_turn.
     """
     audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     response = await _call_model(

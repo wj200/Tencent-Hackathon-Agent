@@ -48,6 +48,12 @@ mocked with `respx`.
 - Boot recovery pass → orphaned `received` message gets processed.
 - Cleanup job → respects each retention window, doesn't over-delete.
 
+## 11.3a Routing eval
+
+`python -m scripts.eval_routing` asks the real Gemini 29 questions and reports how often it picks
+the right tool (§05 §5.1). Needs a real `GEMINI_API_KEY`; run by hand, not in CI. Run it after
+changing a tool description, the persona's tool rules, or the model.
+
 ## 11.4 Mocking external APIs
 
 | Service | Approach |

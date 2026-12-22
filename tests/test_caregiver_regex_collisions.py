@@ -1,9 +1,9 @@
 """§11 priority test 4 - the 5 caregiver command trigger regexes, both
-languages, confirmed non-colliding with the patient-side query regexes in
-text.py.
+languages, confirmed non-colliding with the pinned phrases of the agent's
+tools (app/agent/tools.py).
 
 `handle()` (app/pipelines/text.py) runs caregiver.handle_command() before
-falling through to _MEDICATION_QUERY_RE / _BLOOD_TYPE_QUERY_RE / etc, so a
+falling through to those tools, so a
 caregiver's "set medication" must never also satisfy the query regex (it
 would still resolve correctly today because handle_command runs first and
 short-circuits, but a collision would make the ordering load-bearing in a
@@ -13,6 +13,7 @@ command if the caregiver dispatcher is ever reached on a query-shaped
 string.
 """
 
+from app.agent.tools import TOOLS
 from app.pipelines.caregiver import (
     _CHECK_CANDIDATES_RE,
     _SET_ADDRESS_RE,
@@ -20,12 +21,12 @@ from app.pipelines.caregiver import (
     _SET_BLOODWORK_RE,
     _SET_MEDICATION_RE,
 )
-from app.pipelines.text import (
-    _BLOOD_TYPE_QUERY_RE,
-    _BLOODWORK_QUERY_RE,
-    _HOME_ADDRESS_QUERY_RE,
-    _MEDICATION_QUERY_RE,
-)
+
+_PHRASES = {tool.name: tool.phrases for tool in TOOLS}
+_MEDICATION_QUERY_RE = _PHRASES["show_medications"]
+_BLOOD_TYPE_QUERY_RE = _PHRASES["show_blood_type"]
+_BLOODWORK_QUERY_RE = _PHRASES["show_bloodwork"]
+_HOME_ADDRESS_QUERY_RE = _PHRASES["show_home_address"]
 
 _TRIGGER_CASES = [
     (_SET_APPOINTMENT_RE, ["set appointment", "add appointment", "Set Appointment for mum"]),
@@ -86,9 +87,8 @@ def test_set_bloodwork_chinese_does_collide_with_the_query_regex_known_landmine(
     "设置验血"/"添加验血" ("set/add bloodwork"). This is harmless *today*
     only because handle() runs caregiver.handle_command() - whose
     _SET_BLOODWORK_RE also matches first and short-circuits - before ever
-    reaching _BLOODWORK_QUERY_RE (text.py's caregiver branch, the `elif`
-    chain after `command_reply`). If a future change ever lets a "设置验血"
-    message reach _BLOODWORK_QUERY_RE first (reordering the elif chain, or
+    reaching the agent. If a future change ever lets a "设置验血" message
+    reach the show_bloodwork tool first (reordering handle(), or
     handle_command legitimately returning None for it, e.g. mid a
     different pending flow), a caregiver trying to *set* bloodwork would
     instead get back their patient's *existing* bloodwork result. Asserting

@@ -11,7 +11,9 @@ It answers the questions the logs couldn't:
 |---|---|
 | Why was that reply slow? | The trace. Each wait is its own span or attribute. |
 | Did the user get a real answer or an apology? | `app.degraded_reason` on the turn |
-| Is the regex router good enough? | Share of turns with `app.route.decided_by = fallthrough` |
+| Which tool did the model choose? | `app.route.intent` where `app.route.decided_by = model` |
+| Why was the answer vague? | `app.tool.result_count` = 0 means nothing on file, not a bad model |
+| How often did keywords cover for Gemini? | Turns with `app.route.decided_by = fallback` |
 | How often do the medication guards fire? | `app.guardrail.checks` where outcome is `blocked` |
 | Did SOS reach someone, with no LLM involved? | `app.sos.outcome`, and no `gemini.call` span in the trace |
 | Is the scheduler still alive? | `app.job.last_success` going stale |
@@ -76,14 +78,16 @@ Grafana is at <http://localhost:3000> (admin / admin) → Explore → Tempo.
 From a local run with Gemini and Twilio faked, so the **shape** is real but the timings are not:
 
 ```
-webhook twilio.inbound                     27 ms   outcome=accepted
-└─ invoke_agent dementia-assistant        528 ms   intent=general_qa  decided_by=fallthrough
-   ├─ outbound.typing_indicator           200 ms   (alongside the steps below)
-   ├─ context.retrieve                      8 ms   medications=0 events=0 emails=0 history=0
-   ├─ gemini.call                         408 ms   rate_limit_wait_ms=0
-   │  └─ generate_content gemini-flash…   400 ms   in=900 out=200 (180 of it thinking)
+webhook twilio.inbound                     30 ms   outcome=accepted
+└─ invoke_agent dementia-assistant        948 ms   intent=get_schedule  decided_by=model  steps=2
+   ├─ outbound.typing_indicator           201 ms   (alongside the steps below)
+   ├─ gemini.call                         414 ms   rate_limit_wait_ms=0
+   │  └─ generate_content gemini-flash…   404 ms   asks for get_schedule
+   ├─ execute_tool get_schedule             4 ms   outcome=returned  result_count=0
+   ├─ gemini.call                         406 ms   rate_limit_wait_ms=0
+   │  └─ generate_content gemini-flash…   401 ms   in=900 out=200 (180 of it thinking)
    ├─ guardrail unlisted_medication         0 ms   passed
-   └─ outbound.send                       101 ms   throttle_wait_ms=0
+   └─ outbound.send                       100 ms   throttle_wait_ms=0
 ```
 
 **Where a slow reply hides.** Two waits are self-imposed and looked like "Gemini is slow" before:
@@ -115,7 +119,9 @@ All of it lives in `app/core/telemetry.py`; nothing else imports the OpenTelemet
   you forget. Jobs get metrics, not traces — `flush_outbound_queue` alone runs ~518,000 times a
   month, and Langfuse bills per span. Note that "success" means *didn't crash*:
   `sync_all_gmail` catches per-account errors itself.
-- **New intent?** Call `telemetry.record_intent(...)` in its branch, or it shows as `unrouted`.
+- **New tool?** Nothing to do: the agent loop traces every one. Its arguments and results are not
+  recorded, because they can hold what the patient said. A new deterministic branch does need
+  `telemetry.record_intent(...)`, or it shows as `unrouted`.
 - **No user ids on metrics.** Each distinct value becomes a new time series.
 
 User UUIDs and Twilio message SIDs do reach the backend, so it is a data processor. Fine for
@@ -129,7 +135,7 @@ In Grafana, where dots become underscores and units are appended:
 |---|---|
 | Scheduler died | `time() - max by (app_job_name) (app_job_last_success_seconds{app_job_name="fire_due_reminders"}) > 300` |
 | SOS reached nobody | `increase(app_sos_triggers_total{app_sos_outcome=~"send_failed\|no_contacts"}[5m]) > 0` |
-| Users getting apologies | `sum(rate(app_turn_duration_seconds_count{app_degraded_reason!="none"}[15m])) / sum(rate(app_turn_duration_seconds_count[15m])) > 0.1` |
+| Users getting apologies | `sum(rate(app_turn_duration_seconds_count{app_degraded_reason!="none",app_route_decided_by!="fallback"}[15m])) / sum(rate(app_turn_duration_seconds_count[15m])) > 0.1` |
 
 The first two are the ones that matter: both fail silently, and both can hurt someone. On the
 first, set Grafana's **No data** state to *Alerting*. If the whole app is down there is no metric
@@ -137,6 +143,5 @@ to compare, and that is exactly when it needs to fire.
 
 ## 18.5 Not built
 
-**Evaluation.** Traces say what happened, not whether the answer was good. The next step is a
-fixed set of synthetic questions with expected properties (names the right drug, right language,
-no dosage advice), run on every prompt or model change.
+**Answer quality.** `scripts/eval_routing.py` measures whether the right tool is chosen. Nothing yet
+measures whether what the model *writes* is good: right language, short sentences, no advice.

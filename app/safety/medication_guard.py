@@ -98,7 +98,7 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z\-']{2,}")
 def screen_for_unlisted_medication(
     text: str, medications: list[Medication], *, fallback: str
 ) -> str:
-    """SAFETY-1, free-text paths only (_general_qa, _caregiver_qa - anywhere
+    """SAFETY-1, free-text paths only (app/agent/loop.py - anywhere
     the reply is model-generated rather than template-rendered from
     `medications`). The opposite check from enforce() above: not that every
     expected name is present, but that no OTHER real medication name has

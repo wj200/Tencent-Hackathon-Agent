@@ -21,21 +21,26 @@ Full design lives in `docs/`. Section map in `README.md`.
 
 Medication names, doses, and schedules come from the `medications` table and nowhere else.
 
-- The LLM receives medications as a **read-only structured context block**. It may rephrase
-  them into simple language. It may not add, correct, infer, or substitute.
-- `app/safety/medication_guard.py` holds **two different guards**. They check opposite things
-  and are not interchangeable — using the wrong one is an outage, not a style choice:
+- The LLM is **not given** the medication record. It can choose the `show_medications` tool;
+  code then renders the rows and sends them verbatim (AGENT-1). Replies that carried them are
+  left out of later prompts as well.
+- `app/safety/medication_guard.py` holds **three different guards**, not interchangeable —
+  using the wrong one is an outage, not a style choice:
   - `enforce(text, medications, fallback)` — *completeness*: every name in `medications` must
-    appear in `text`. Only correct where the text is **supposed to enumerate every row**
-    (`_medication_query`, `_caregiver_medication_query`, `jobs/reminders.py`). Those are all
-    template-rendered from the rows, so this is a defensive assertion against a template bug,
-    **not a hallucination detector**. Never call it on ordinary conversation: a reply that
-    legitimately mentions no medication fails it, and gets replaced with "It is time for your
-    medicine" — wrong and dangerous for the patient.
+    appear in `text`. Only correct where the text is **supposed to enumerate every row** (the
+    `show_medications` tool, `jobs/reminders.py`). Those are template-rendered from the rows,
+    so this is a defensive assertion against a template bug, **not a hallucination detector**.
+    Never call it on ordinary conversation: a reply that legitimately mentions no medication
+    fails it.
   - `screen_for_unlisted_medication(text, medications, fallback)` — *contamination*: no drug
     name outside the patient's own rows may appear. For **model-generated free text**
-    (`_general_qa`, `_caregiver_qa`). Catches the real failure mode — the model substituting a
-    real, plausible drug for the patient's actual one ("Aricept" for "Donepezil").
+    (`app/agent/loop.py`). Catches the real failure mode — the model substituting a real,
+    plausible drug for the patient's actual one ("Aricept" for "Donepezil").
+  - `screen_for_dosage_advice(text, medications, fallback)` — no dose-changing language next
+    to a listed drug. Same free text. A phrase list, so it catches common shapes only.
+- When a guard blocks an answer to a **question**, use `MEDICATION_QUESTION_FALLBACK`. Never
+  `MEDICATION_GUARD_FALLBACK`, which opens "It is time for your medicine": right for a
+  reminder, an invitation to an extra dose anywhere else.
 - That second guard is a **bounded heuristic, not a guarantee.** Known limits, all deliberate:
   it matches against a curated ~50-name list in `medication_guard.py` (extend it before
   trusting it for an unrepresented drug class); a fully invented name passes; it scans
@@ -49,14 +54,29 @@ Medication names, doses, and schedules come from the `medications` table and now
   with `status='pending'`. Only a caregiver action promotes a candidate.
 - Never generate dosage advice, drug interactions, or "you can skip this one" reasoning.
   If asked, return the fallback and suggest contacting the caregiver or doctor.
-  **Enforced by persona wording only — no code checks this.** Both guards above match on drug
-  *names*; neither inspects what is said *about* a drug, so "take your Donepezil, though you
-  could skip it today" passes both.
+  Persona wording plus `screen_for_dosage_advice`. A fluent violation its phrase list doesn't
+  anticipate ("perhaps leave tonight's tablet") still passes.
 
 ### SAFETY-2 — SOS is deterministic
 
 The SOS path contains no LLM call. Trigger phrase match → look up emergency contacts →
 send templated alert → log. An LLM outage must not break SOS.
+
+### AGENT-1 — The model chooses, code answers
+
+Free-text questions go to Gemini with the tools in `app/agent/tools.py`. The model decides
+*which* tool to call; code decides *what is said*.
+
+- **Every tool is read-only.** Anything that writes — SOS, reminder acks, contact permissions,
+  caregiver `set` commands — is resolved deterministically in `pipelines/text.py` before the
+  model is asked. Never add a tool that writes.
+- **Health records and the home address are pinned, verbatim and private**: an unmistakable
+  phrase runs the tool without the model, the text is never reworded, and it never enters a
+  later prompt.
+- **`verbatim=False` is the exception**, only for lookups where composing the answer is the
+  point (`get_schedule`).
+- Changed a tool description, the tool rules in `persona.py`, or the Gemini model? Run
+  `python -m scripts.eval_routing`. The tests fake Gemini, so they can't see a wrong choice.
 
 ### CHANNEL-1 — Never call the Twilio send API directly
 

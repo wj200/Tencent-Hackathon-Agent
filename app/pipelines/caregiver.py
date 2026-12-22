@@ -48,9 +48,8 @@ logger = get_logger(__name__)
 
 FLOW_WINDOW = timedelta(minutes=15)
 
-# §17: one command exists so far as a real intent outside this module
-# (_MEDICATION_QUERY_RE in text.py, reused for _caregiver_medication_query -
-# see the safety walkthrough fix C). Everything below is new.
+# Only commands that write live here. A caregiver's questions go to the same
+# read-only tools as the patient's (app/agent/tools.py).
 _SET_APPOINTMENT_PHRASES = [
     "set appointment",
     "add appointment",
@@ -145,9 +144,8 @@ async def handle_command(
     reply_language: str,
 ) -> Reply | None:
     """§17: top-level caregiver command dispatcher, called from
-    text.py::handle before falling through to the medication fast path or
-    _caregiver_qa. Returns None - not a fallback Reply - when nothing here
-    matched, same narrow-both-ends contract as every other regex handler in
+    text.py::handle before falling through to the agent. Returns None - not
+    a fallback Reply - when nothing here matched, same narrow-both-ends contract as every other regex handler in
     this codebase (_ack_reminder, _confirm_contact_question): a caregiver
     asking an ordinary question must not be swallowed by this dispatcher.
     """

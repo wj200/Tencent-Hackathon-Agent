@@ -7,11 +7,8 @@
    attended. For someone with dementia that is the harmful direction of
    wrong: they may set out for it again.
 
-2. Lookahead. `get_schedule_window` stops at tomorrow, by design (§05 §5.1 -
-   ordinary conversation should not carry three months of calendar). But
-   nothing else reached further out, so "What's my next appointment?" -
-   docs/11 §11.7's own demo step 3 - had no answer path at all: the context
-   block just said "No events scheduled today or tomorrow".
+2. Lookahead. "What's my next appointment?" - docs/11 §11.7's own demo step
+   3 - has to reach past today and tomorrow, which nothing used to do.
 """
 
 import uuid
@@ -20,14 +17,22 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.ai.context import _format_event_line
+from app.agent.tools import TOOLS, ToolContext
+from app.ai.context import format_event_line
 from app.db.models.calendar import CalendarEvent
 from app.db.models.user import User
-from app.pipelines.text import _APPOINTMENT_QUERY_RE, _appointment_query
 from app.services.calendar import get_upcoming_events, has_finished, render_when
 from tests.conftest import unique_wa_id
 
 SG = ZoneInfo("Asia/Singapore")
+
+_NEXT_APPOINTMENT = next(tool for tool in TOOLS if tool.name == "show_next_appointment")
+
+
+async def _next_appointment(session, patient: User, *, caregiver: bool = False) -> str:
+    speaker = User(id=uuid.uuid4()) if caregiver else patient
+    ctx = ToolContext(session, speaker=speaker, patient=patient, language="en")
+    return (await _NEXT_APPOINTMENT.run(ctx, {})).text
 
 
 def _event(start_local: datetime, *, summary="Health checkup", location=None, hours=1):
@@ -109,14 +114,14 @@ def test_has_finished_uses_end_time_not_start():
 def test_context_block_tags_finished_events_for_the_model():
     now = datetime.now(SG)
     over = _event(now - timedelta(hours=3), hours=1)
-    line = _format_event_line(over, "Asia/Singapore")
+    line = format_event_line(over, "Asia/Singapore")
     assert line.startswith("[already happened]")
 
 
 def test_context_block_does_not_tag_an_upcoming_event():
     now = datetime.now(SG)
     upcoming = _event(now + timedelta(days=1))
-    line = _format_event_line(upcoming, "Asia/Singapore")
+    line = format_event_line(upcoming, "Asia/Singapore")
     assert "[already happened]" not in line
 
 
@@ -131,13 +136,13 @@ def test_appointment_query_regex_matches_both_languages():
         "我下一个预约是什么时候",
         "下次预约",
     ]:
-        assert _APPOINTMENT_QUERY_RE.search(phrase), phrase
+        assert _NEXT_APPOINTMENT.phrases.search(phrase), phrase
 
 
 def test_set_appointment_command_does_not_trigger_the_query():
     # The caregiver command must not be swallowed by the query intent.
     for phrase in ["set appointment", "add appointment", "设置预约", "添加预约"]:
-        assert not _APPOINTMENT_QUERY_RE.search(phrase), phrase
+        assert not _NEXT_APPOINTMENT.phrases.search(phrase), phrase
 
 
 @pytest.mark.asyncio
@@ -197,7 +202,7 @@ async def test_appointment_query_answers_with_a_next_month_event(db_session):
     db_session.add(event)
     await db_session.flush()
 
-    reply = await _appointment_query(db_session, user, "en", for_caregiver=False)
+    reply = await _next_appointment(db_session, user)
     assert "Cardiology review" in reply
     assert "Singapore General Hospital" in reply
     # Persona rule: never a 24-hour clock time.
@@ -215,7 +220,7 @@ async def test_appointment_query_with_nothing_upcoming(db_session):
     db_session.add(user)
     await db_session.flush()
 
-    reply = await _appointment_query(db_session, user, "en", for_caregiver=False)
+    reply = await _next_appointment(db_session, user)
     assert "no appointments" in reply.lower()
 
 
@@ -236,6 +241,6 @@ async def test_appointment_query_caregiver_phrasing_names_the_patient(db_session
     db_session.add(event)
     await db_session.flush()
 
-    reply = await _appointment_query(db_session, user, "en", for_caregiver=True)
+    reply = await _next_appointment(db_session, user, caregiver=True)
     assert "Mary" in reply
     assert "Dental checkup" in reply

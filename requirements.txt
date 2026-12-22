@@ -13,7 +13,7 @@ python-multipart==0.0.20
 twilio==9.4.3
 
 # --- M2: conversation with Gemini ---
-google-genai==1.3.0
+google-genai==1.75.0  # older versions drop the thought signatures Gemini 3 tool calls need
 tzdata==2025.2
 
 # --- M3: Google OAuth ---

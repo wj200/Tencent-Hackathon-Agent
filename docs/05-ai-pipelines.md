@@ -9,8 +9,7 @@ All AI calls go through `app/ai/gemini_client.py`. Nothing else imports the SDK.
 
 Single choke point. Responsibilities:
 
-- Model selection: `flash-lite` for classification and routing, `flash` for generation and
-  media understanding. Never hardcode a model string outside this module.
+- Model selection: `flash` throughout, `flash-lite` available for cheap classification. Never hardcode a model string outside this module.
 - Timeouts: 15s text, 45s media. Hard cap.
 - Retry: 3 attempts, exponential backoff with jitter, on 429 and 5xx only. Never retry a 400.
 - Rate limiting: a local token bucket sized under the free-tier RPM so you fail slow rather
@@ -25,53 +24,62 @@ Single choke point. Responsibilities:
 ## 5.1 Text pipeline
 
 ```
-Text → language detect → intent classify → context assembly → Gemini → guards → DB → reply
+Text → language detect → what code must decide → model + tools → guards → DB → reply
 ```
 
-**Preprocess.** Normalise whitespace and full-width punctuation. Detect language from the
-script: any CJK codepoints → `zh-Hans`; otherwise `en`. Mixed → whichever script carries more
-characters, recorded as `mixed` so the reply can code-switch too. This is a 20-line function
-and beats a language-detection library on short messages, which is all you get on WhatsApp.
+**The rule: the model earns its place where wording is ambiguous and a wrong choice is cheap. It
+stays out where a wrong answer is not acceptable.** There is no separate intent classifier: the
+call that would write the reply is the call that picks the tool.
 
-**Intent classify.** One `flash-lite` call returning an enum, plus a fast regex pre-pass for
-the handful of intents that must never depend on a model:
+**Preprocess.** Detect language from the script: any CJK codepoints → `zh-Hans`; otherwise `en`.
+Mixed → whichever script carries more characters. This beats a language-detection library on
+short messages, which is all you get on WhatsApp.
 
-| Intent | Route |
-|---|---|
-| `sos` | **Regex only.** Deterministic handler, no LLM. |
-| `medication_query` | DB lookup → LLM phrases the row |
-| `next_appointment`, `today_agenda`, `who_visiting` | DB lookup → LLM phrases |
-| `email_summary` | `email_cache` read → LLM phrases |
-| `connect_google` | OAuth link generator |
-| `repeat_last` | Re-send the last outbound message verbatim |
-| `set_language`, `set_voice_mode` | Preference write |
-| `general_qa` | Full conversational path |
+**Four layers, in order.** The first to claim a message answers it.
 
-**Context assembly.** Build a structured block, not prose:
+| # | Layer | Handles | Who decides |
+|---|---|---|---|
+| 1 | Safety and state (`pipelines/text.py`) | SOS · caregiver activation and `set` commands · a yes/no that was asked for · a reminder "OK" | Code. All of these write or alert, so none is the model's to interpret. |
+| 2 | Pinned phrases (`agent/tools.py`) | Medicines · blood type · blood tests · home address · "say that again" | Code. Unmistakable wording runs the tool; the model is never asked. |
+| 3 | Model with tools (`agent/loop.py`) | Everything else, including oddly worded versions of layer 2 | Gemini picks the tool. Code runs it. |
+| 4 | Keywords | Layer 3 when Gemini is down | Code. Same tools, chosen by phrase list. |
 
-```
-<patient>name, preferred language, timezone</patient>
-<today>date, day of week (local)</today>
-<medications>caregiver-verified rows only — name, time, dose, simple instruction</medications>
-<schedule>today's + tomorrow's calendar events</schedule>
-<contacts>name → relationship</contacts>
-<recent_emails>pre-computed summaries, priority >= 4</recent_emails>
-<conversation>last 6 turns, both languages as sent</conversation>
-```
+**The tools.** All read-only.
 
-Cap at ~2000 tokens. Truncate the conversation window first, never the medications block.
+| Tool | Pinned | Who writes the answer |
+|---|---|---|
+| `show_medications`, `show_blood_type`, `show_bloodwork`, `show_home_address` | yes | Template, verbatim. Never shown to the model, then or later. |
+| `repeat_last_reply` | yes | The previous message, verbatim |
+| `show_next_appointment`, `show_important_emails`, `show_google_link` | | Template, verbatim |
+| `get_schedule(start_date, days)` | | The model, from what the tool returns |
 
-**Generate.** System prompt enforces the dementia-friendly register (§07 §7.6). Reply language
-= detected language of *this* message.
+So for all but one tool, the model's only influence is *which* true answer is given. The worst it
+can do is answer a different question correctly.
 
-**Guards.** `medication_guard` → `simplifier` → length cap. See `CLAUDE.md`.
+**The loop.** One request if the model just talks, or picks verbatim tools (their text goes
+straight out). Two if it has to put `get_schedule` into words. Three is the limit, and tools are
+withdrawn on the last step so it must answer. Several tools can be called at once: "my tablets and
+my next appointment" gets both.
 
-**Persist.** Outbound `messages` row with detected language, model, latency, token count.
+**What the model is told.** Name, language, timezone, today's date, and the last six turns, with
+private answers replaced by `[sent them the answer from show_medications]`. No medications,
+schedule or emails: a chat about the weather sends no health data to Gemini.
 
-**Degraded mode:** if Gemini is down, intent regex still handles SOS, medication, appointment,
-and agenda queries from the DB with templated phrasing. Only `general_qa` fails, and it fails
-with "I'm having trouble thinking right now — I can still tell you about your medicines and
-appointments."
+**Guards** on anything the model wrote itself: `simplifier` → `screen_for_unlisted_medication` →
+`screen_for_dosage_advice`. See `CLAUDE.md`.
+
+**What this costs.** "What's my next appointment?" used to match a phrase and answer instantly.
+It now takes one Gemini request, and a turn that uses `get_schedule` takes two, all sharing the
+8-per-minute limit. In return it understands wording no phrase list covers.
+
+**Known limit.** A pinned phrase answers only itself. "What medicine do I take, and when's my next
+appointment?" gets the medicines and not the appointment, because the model is never asked.
+
+**Degraded mode:** layer 4, then "could you please send the message again?".
+
+**Checking it.** `python -m scripts.eval_routing` asks the real model 29 questions in both
+languages and reports how often it picks the right tool. The test suite fakes Gemini, so it proves
+what happens *after* a choice, never that the choice is good.
 
 ## 5.2 Voice pipeline
 

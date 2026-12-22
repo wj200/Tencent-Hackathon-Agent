@@ -39,12 +39,10 @@ async def create_document(
 
 async def get_latest_bloodwork(session: AsyncSession, patient_id: uuid.UUID) -> Document | None:
     """§17 §7 patient-side reads: deterministic, no LLM - the same reasoning
-    as _medication_query (app/pipelines/text.py). Bloodwork text is
-    unstructured free text (from OCR or a caregiver's own typing) and could
-    say anything; handing it to a free-text QA path would open a new,
-    unguarded hallucination surface right where this session's whole SAFETY-1
-    pass just closed one for medications - so this is read-and-render only,
-    never fed into build_context() for the general-conversation LLM path."""
+    as medications. Bloodwork text is unstructured free text (from OCR or a
+    caregiver's own typing) and could say anything, so this is
+    read-and-render only (a verbatim, private tool in app/agent/tools.py),
+    never handed to the model."""
     result = await session.execute(
         select(Document)
         .where(Document.patient_id == patient_id, Document.doc_kind == "blood_work")

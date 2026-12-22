@@ -68,6 +68,8 @@ _ALLOWED_ATTRIBUTES = frozenset(
         "gen_ai.usage.input_tokens",
         "gen_ai.usage.output_tokens",
         "gen_ai.usage.reasoning.output_tokens",
+        "gen_ai.tool.name",
+        "gen_ai.tool.type",
         "user.id",
         "error.type",
         # The turn
@@ -85,10 +87,9 @@ _ALLOWED_ATTRIBUTES = frozenset(
         "app.pipeline",
         "app.gemini.attempt",
         "app.gemini.rate_limit_wait_ms",
-        "app.context.history_count",
-        "app.context.event_count",
-        "app.context.medication_count",
-        "app.context.email_count",
+        "app.agent.steps",
+        "app.tool.outcome",
+        "app.tool.result_count",
         "app.guardrail.name",
         "app.guardrail.outcome",
         "app.outbound.type",
@@ -144,6 +145,9 @@ class _Instruments:
             unit="{token}",
             description="Tokens per Gemini request",
             explicit_bucket_boundaries_advisory=_TOKEN_BUCKETS,
+        )
+        self.tool_calls = meter.create_counter(
+            "app.tool.calls", description="Agent tool runs, by tool and outcome"
         )
         self.guardrail_checks = meter.create_counter(
             "app.guardrail.checks", description="Medication guard runs, by guard and outcome"
@@ -384,13 +388,10 @@ def _finish_turn(turn: _Turn, *, kind: str, trigger: str, error_type: str | None
 @_never_raises
 def record_intent(intent: str, *, decided_by: str = "rule") -> None:
     """What the router chose, and how:
-    rule         a deterministic matcher claimed the message
-    modality     the message type alone decided it (pin, contact card)
-    model        Gemini's own classification decided it (photo, PDF)
-    fallthrough  nothing matched, so it went to the LLM as free text
-
-    The fallthrough share is the number that says whether the regex router is
-    good enough - high, and it is missing phrasings it should catch.
+    rule      code decided: SOS, pending state, or a pinned phrase
+    modality  the message type alone decided it (pin, contact card)
+    model     Gemini decided: which tool to call, or what a photo or PDF is
+    fallback  Gemini was unavailable, so a keyword picked the tool instead
     """
     turn = _current_turn.get()
     if turn is not None:
@@ -489,21 +490,66 @@ def record_llm_response(current: Span, response: object, *, model: str, pipeline
             )
 
 
+class _ToolCall:
+    def __init__(self) -> None:
+        self.outcome = "error"
+        self.count: int | None = None
+        self.error_type: str | None = None
+
+    def finished(self, *, verbatim: bool, count: int | None) -> None:
+        """verbatim: the text went to the user as rendered, the model never
+        saw it. returned: it went to the model to put into words."""
+        self.outcome = "verbatim" if verbatim else "returned"
+        self.count = count
+
+    def failed(self, exc: Exception) -> None:
+        self.error_type = _error_type(exc)
+
+
+@contextmanager
+def tool_call(name: str) -> Iterator[_ToolCall]:
+    """One tool run. Never its arguments or result - only how many records it
+    found: a vague answer with 0 is missing data, not a model problem."""
+    call = _ToolCall()
+    attributes = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": name,
+        "gen_ai.tool.type": "function",
+    }
+    with span(f"execute_tool {name}", attributes=attributes) as current:
+        try:
+            yield call
+        finally:
+            _finish_tool_call(current, name, call)
+
+
 @_never_raises
-def record_context(
-    current: Span, history: list, events: list, medications: list, emails: list
-) -> None:
-    """How much the model was given to work with - counts, never contents. A
-    vague answer with event_count=0 is missing data, not a model problem."""
+def _finish_tool_call(current: Span, name: str, call: _ToolCall) -> None:
     set_attributes(
         current,
         {
-            "app.context.history_count": len(history),
-            "app.context.event_count": len(events),
-            "app.context.medication_count": len(medications),
-            "app.context.email_count": len(emails),
+            "app.tool.outcome": call.outcome,
+            "app.tool.result_count": call.count,
+            "error.type": call.error_type,
         },
     )
+    if call.outcome == "error":
+        current.set_status(StatusCode.ERROR)
+    _instruments.tool_calls.add(1, {"gen_ai.tool.name": name, "app.tool.outcome": call.outcome})
+
+
+@_never_raises
+def record_unknown_tool() -> None:
+    """The model asked for a tool that doesn't exist. Its name isn't recorded:
+    it is model output, so it could be anything."""
+    _instruments.tool_calls.add(1, {"gen_ai.tool.name": "unknown", "app.tool.outcome": "error"})
+
+
+@_never_raises
+def record_agent_steps(steps: int) -> None:
+    turn = _current_turn.get()
+    if turn is not None:
+        set_attributes(turn.span, {"app.agent.steps": steps})
 
 
 @_never_raises

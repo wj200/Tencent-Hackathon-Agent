@@ -66,7 +66,8 @@ async def network_edges(monkeypatch):
 
 @pytest.fixture
 def gemini(monkeypatch):
-    """Queue what Gemini returns next: a string for a reply, or an exception."""
+    """Queue what Gemini returns next: a string for a reply, a FunctionCall to
+    ask for a tool, or an exception."""
     queue: list = []
 
     class _Models:
@@ -78,7 +79,7 @@ def gemini(monkeypatch):
                 model_version="gemini-served-version",
                 candidates=[
                     types.Candidate(
-                        content=types.Content(role="model", parts=[types.Part(text=item)]),
+                        content=types.Content(role="model", parts=[_part(item)]),
                         finish_reason="STOP",
                     )
                 ],
@@ -95,10 +96,12 @@ def gemini(monkeypatch):
     return queue
 
 
+def _part(item: str | types.FunctionCall) -> types.Part:
+    return types.Part(text=item) if isinstance(item, str) else types.Part(function_call=item)
+
+
 def _gemini_error(status: int) -> errors.ClientError:
-    """Built the way the SDK builds it, from an HTTP response."""
-    response = httpx.Response(status, json={"error": {"code": status, "message": "CanaryError"}})
-    return errors.ClientError(status, response)
+    return errors.ClientError(status, {"error": {"code": status, "message": "CanaryError"}})
 
 
 @pytest.fixture
@@ -179,12 +182,13 @@ async def test_a_message_is_one_connected_trace_from_webhook_to_reply(phone, gem
     turn = _turn(finished)
     assert turn.parent.span_id == webhook.context.span_id
     assert webhook.attributes["app.webhook.outcome"] == "accepted"
-    for step in ("outbound.typing_indicator", "context.retrieve", "gemini.call", "outbound.send"):
+    for step in ("outbound.typing_indicator", "gemini.call", "outbound.send"):
         [span] = _named(finished, step)
         assert span.parent.span_id == turn.context.span_id, step
 
-    assert turn.attributes["app.route.intent"] == "general_qa"
-    assert turn.attributes["app.route.decided_by"] == "fallthrough"
+    assert turn.attributes["app.route.intent"] == "conversation"
+    assert turn.attributes["app.route.decided_by"] == "model"
+    assert turn.attributes["app.agent.steps"] == 1
     assert turn.attributes["app.message.language"] == "en"
     assert turn.attributes["app.turn.first_reply_ms"] >= 0
     assert "app.degraded_reason" not in turn.attributes
@@ -223,9 +227,39 @@ async def test_every_span_in_a_turn_is_filterable_by_user_and_conversation(phone
 async def test_a_deterministic_answer_shows_no_llm_call(phone, gemini, spans):
     await _whatsapp(phone, "what medicine do I take")
     finished = spans()
-    assert _turn(finished).attributes["app.route.intent"] == "medication_query"
+    assert _turn(finished).attributes["app.route.intent"] == "show_medications"
     assert _turn(finished).attributes["app.route.decided_by"] == "rule"
     assert not _named(finished, "gemini.call")
+
+
+async def test_a_tool_call_is_traced_without_its_arguments_or_result(phone, gemini, spans):
+    gemini.append(types.FunctionCall(name="get_schedule", args={"start_date": "2031-01-01"}))
+    gemini.append(types.FunctionCall(name="get_schedule", args={}))
+    gemini.append("You have a quiet day.")
+    await _whatsapp(phone, "is anyone coming to see me")
+
+    finished = spans()
+    turn = _turn(finished)
+    assert turn.attributes["app.route.intent"] == "get_schedule"
+    assert turn.attributes["app.route.decided_by"] == "model"
+    assert turn.attributes["app.agent.steps"] == 3
+    assert len(_named(finished, "gemini.call")) == 3
+    tools = _named(finished, "execute_tool get_schedule")
+    assert len(tools) == 2
+    for tool in tools:
+        assert tool.parent.span_id == turn.context.span_id
+        assert tool.attributes["gen_ai.operation.name"] == "execute_tool"
+        assert tool.attributes["app.tool.outcome"] == "returned"
+    assert "2031" not in _exported(finished)
+
+
+async def test_a_tool_name_the_model_invented_is_not_exported(phone, gemini, spans, metrics):
+    gemini.append(types.FunctionCall(name="canary_tool", args={}))
+    gemini.append("Sorry, I can't do that.")
+    await _whatsapp(phone, "do something odd")
+    assert "canary" not in _exported(spans()).lower()
+    [point] = metrics()["app.tool.calls"]
+    assert point.attributes["gen_ai.tool.name"] == "unknown"
 
 
 async def test_a_scheduled_reminder_is_its_own_trace(phone, gemini, spans, db_session):
@@ -455,7 +489,7 @@ async def test_metrics_answer_the_router_question_without_user_ids(phone, gemini
         point.attributes["app.route.decided_by"]: point.count
         for point in collected["app.turn.duration"]
     }
-    assert turns == {"fallthrough": 1, "rule": 1}
+    assert turns == {"model": 1, "rule": 1}
     tokens = {
         point.attributes["gen_ai.token.type"]: point.sum
         for point in collected["gen_ai.client.token.usage"]

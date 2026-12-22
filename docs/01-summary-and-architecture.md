@@ -85,7 +85,8 @@ graph TB
 | Webhook receiver | Validate Twilio signature, parse form payload, persist raw message, enqueue, return 200 | `app/api/webhooks.py` |
 | Inbound normalizer | Turn six wire formats (text/audio/image/document/location/vcard) into one internal `InboundMessage` | `app/channels/inbound.py` |
 | Media fetcher | Download from Twilio's authenticated media URL to the volume, hash, size-check, sniff MIME | `app/channels/media.py` |
-| Router | Pick a pipeline from message type + intent | `app/pipelines/router.py` |
+| Router | Pick a pipeline from message type | `app/pipelines/router.py` |
+| Agent | Let the model choose a read-only tool; render the answer in code (§05 §5.1) | `app/agent/` |
 | Pipelines | Six of them; see §05 | `app/pipelines/` |
 | Gemini client | Single choke point for all AI. Retries, 429 backoff, timeouts, usage accounting | `app/ai/gemini_client.py` |
 | Safety guards | Medication guard, SOS handler, simple-language post-processor | `app/safety/` |
@@ -108,10 +109,11 @@ graph TB
 9.  worker dequeues, loads message + user
 10. detect language → zh-Hans
 11. router → text pipeline
-12. assemble context: profile, today's meds, today's events, recent turns, unread email digest
-13. gemini_client.generate(system=dementia_persona_zh, context=..., user_text=...)
-14. medication_guard.check(response, allowed_meds)   → pass or replace
-15. simplifier.enforce(response)                     → sentence length, reading level
+12. SOS, pending yes/no, pinned health question?     → answered in code, no model
+13. gemini_client.generate_turn(persona_zh, profile + recent turns, tools)
+14. model asks for get_schedule → code reads Postgres → result back to the model → reply
+    (every other tool's answer is rendered in code and skips the second trip)
+15. simplifier, then the two medication guards       → pass or replace
 16. INSERT messages row (direction=outbound, status=queued)
 17. outbound.send(user, text)  → window open? free-form. closed? template fallback.
 18. if user's reply_mode includes audio: tts → mp3 → ffmpeg ogg/opus → second send

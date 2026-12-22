@@ -235,7 +235,7 @@ first" ordering is still real.
 
 ## 5. Command routing
 
-Add a role branch at the **top** of `text.py::_generate_reply`, before the existing intents:
+A role branch in `text.py::handle`, before the agent is asked:
 
 ```
 if user.role == "caregiver" and has_active_link(user):
@@ -357,9 +357,8 @@ caregiver runs it with an empty queue).
 
 ## 7. Patient-side queries
 
-Add these as deterministic intents in `_generate_reply`, **before** `_general_qa` — same shape
-as `_medication_query` (`text.py:182`), no LLM in the answer path where the data is a stored
-fact.
+Pinned, verbatim tools in `app/agent/tools.py` — same shape as `show_medications`, no LLM in the
+answer path where the data is a stored fact.
 
 | Trigger (EN / zh-Hans) | Answer |
 |---|---|

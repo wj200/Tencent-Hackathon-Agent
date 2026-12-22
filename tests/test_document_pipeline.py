@@ -12,7 +12,7 @@
    discharge_note is routed straight to the linked caregiver with the
    actual content, rather than shown to the patient with a disclaimer
    attached - document.py's reply never passes through medication_guard
-   the way _general_qa/_caregiver_qa do, so showing it to the patient
+   the way the agent's own replies do, so showing it to the patient
    directly, even with a warning appended, would still be unguarded. This
    also means the patient does not have to be the one to relay it to their
    caregiver. Same routing in degraded mode (doc_kind unknown, so

@@ -1,5 +1,5 @@
 import uuid
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -9,14 +9,12 @@ from app.db.models.calendar import CalendarEvent
 
 
 async def get_schedule_window(
-    session: AsyncSession, user_id: uuid.UUID, *, tz_name: str
+    session: AsyncSession, user_id: uuid.UUID, *, tz_name: str, start: date, days: int
 ) -> list[CalendarEvent]:
-    """Today's and tomorrow's events in the user's local timezone (§05 §5.1
-    <schedule> context block: 'today's + tomorrow's calendar events')."""
+    """Events touching the `days` local calendar days from `start`."""
     tz = ZoneInfo(tz_name)
-    today_local = datetime.now(tz).date()
-    window_start = datetime.combine(today_local, time.min, tzinfo=tz).astimezone(UTC)
-    window_end = window_start + timedelta(days=2)
+    window_start = datetime.combine(start, time.min, tzinfo=tz).astimezone(UTC)
+    window_end = window_start + timedelta(days=days)
 
     result = await session.execute(
         select(CalendarEvent)
@@ -42,16 +40,11 @@ async def get_upcoming_events(
     limit: int = LOOKAHEAD_LIMIT,
 ) -> list[CalendarEvent]:
     """§17 §7-style deterministic read for "what's my next appointment?" -
-    the demo script's own step 3 (docs/11 §11.7), which nothing answered
-    before: `get_schedule_window` stops at tomorrow, so the LLM's context
-    block said "No events scheduled today or tomorrow" for anything further
-    out and the model had nothing to work from.
+    the demo script's own step 3 (docs/11 §11.7).
 
-    Deliberately a SEPARATE query rather than a wider `get_schedule_window`.
-    That two-day window is a persona decision, not an oversight (§05 §5.1) -
-    a dementia patient's ordinary conversation should not carry three months
-    of calendar. This answers the explicit question only, capped at `limit`
-    events so the reply stays within the persona's three-item rule.
+    Separate from `get_schedule_window`, which answers "what's on that day".
+    This looks as far ahead as it needs to, capped at `limit` events so the
+    reply stays within the persona's three-item rule.
 
     Filters on start_at > now, not >= midnight: "next" means still to come,
     so an appointment that finished an hour ago is not it.
@@ -87,9 +80,9 @@ def find_conflicts(
 
 
 def has_finished(event: CalendarEvent) -> bool:
-    """Whether an event is already over. `get_schedule_window` starts at
-    local midnight, so events that finished earlier today are deliberately
-    still in the window (a patient who asks "do I have a checkup today?"
+    """Whether an event is already over. `get_schedule_window` covers whole
+    days, so events that finished earlier today are deliberately included (a
+    patient who asks "do I have a checkup today?"
     after the fact needs to hear that they already went, not silence) -
     but every caller rendering one has to know to say so in the past tense.
     Compares end_at, not start_at: an appointment in progress is not over."""
@@ -98,9 +91,9 @@ def has_finished(event: CalendarEvent) -> bool:
 
 def render_when(start_at: datetime, *, is_all_day: bool, tz_name: str, language: str) -> str:
     """Day-relative phrasing ("tomorrow at 2 in the afternoon") for the
-    templated (non-LLM) reschedule notice, and for the <schedule> context
-    block. The context block feeds the LLM this phrasing already rendered
-    rather than a raw "14:00" it is then forbidden to echo (§07 §7.6): given
+    templated (non-LLM) reschedule notice, and for the get_schedule tool. The
+    tool feeds the LLM this phrasing already rendered rather than a raw
+    "14:00" it is then forbidden to echo (§07 §7.6): given
     only the clock form, the model tended to drop the time from the reply
     altogether instead of converting it.
 

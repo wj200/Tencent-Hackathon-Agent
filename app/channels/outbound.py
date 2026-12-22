@@ -137,8 +137,10 @@ async def send_reminder(
     day's RRULE-advanced occurrence is the natural retry for a recurring
     medication reminder, and a same-day resend risks a confusing double-fire.
     """
+    # Names a medicine and dose, so it stays out of later prompts (SAFETY-1).
+    meta = {conversation_service.PRIVATE_ANSWER_KEY: "a medication reminder"}
     if window_open(user):
-        return await _send_free_form(session, user, conversation_id, body)
+        return await _send_free_form(session, user, conversation_id, body, meta=meta)
 
     if not settings.twilio_appointment_template_sid:
         logger.error(
@@ -167,7 +169,7 @@ async def send_reminder(
         return None
 
     message = await conversation_service.record_outbound_message(
-        session, user=user, conversation_id=conversation_id, channel_sid=sid, body=body
+        session, user=user, conversation_id=conversation_id, channel_sid=sid, body=body, meta=meta
     )
     logger.info("outbound_reminder_sent", user_id=str(user.id), message_sid=sid, via="template")
     return message

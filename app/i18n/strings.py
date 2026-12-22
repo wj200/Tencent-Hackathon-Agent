@@ -40,10 +40,17 @@ MEDICATION_GUARD_FALLBACK = {
     "zh-Hans": "现在是吃药的时间。如果不确定，请联系您的照顾者。",
 }
 
+# For a blocked answer to a QUESTION, where the reminder wording above would be
+# dangerous: "can I take Panadol?" must never get "It is time for your medicine".
+MEDICATION_QUESTION_FALLBACK = {
+    "en": "I can't answer questions about medicines. Please ask your caregiver or your doctor.",
+    "zh-Hans": "用药的问题我不能回答，请问一下您的照顾者或医生。",
+}
+
 # §17 safety walkthrough, fix B: MEDICATION_GUARD_FALLBACK above tells the
 # recipient to "check with your caregiver" - circular and nonsensical when
 # the recipient IS the caregiver. Used anywhere a medication-related guard
-# fires on caregiver-facing text (_caregiver_qa, _caregiver_medication_query).
+# fires on caregiver-facing text (app/agent/).
 MEDICATION_GUARD_FALLBACK_CAREGIVER = {
     "en": "I can't confirm that safely right now. Please check {patient_name}'s "
     "medication record directly, or confirm with the doctor.",
@@ -62,7 +69,7 @@ NO_MEDICATIONS = {
 
 # Same reasoning as MEDICATION_GUARD_FALLBACK_CAREGIVER above - the patient
 # version's "check with your caregiver" is circular for a caregiver asking
-# on their own behalf. Used by _caregiver_medication_query.
+# on their own behalf.
 NO_MEDICATIONS_CAREGIVER = {
     "en": "There are no medicines on file for {patient_name} yet.",
     "zh-Hans": "目前还没有{patient_name}的用药记录。",
@@ -110,6 +117,11 @@ VOICE_UNCLEAR = {
 NO_IMPORTANT_EMAILS = {
     "en": "You have no important emails right now.",
     "zh-Hans": "您现在没有重要的邮件。",
+}
+
+NO_IMPORTANT_EMAILS_CAREGIVER = {
+    "en": "{patient_name} has no important emails right now.",
+    "zh-Hans": "{patient_name}现在没有重要的邮件。",
 }
 
 # --- M8: Vision & documents ---
@@ -274,7 +286,7 @@ CONTACT_CAREGIVER_NO = {
 # set bloodwork, set address, set medication, check candidates). This is a
 # deliberate choice to advertise the intended command surface ahead of the
 # implementation landing (tracked separately) - a caregiver trying one of
-# the not-yet-real examples today falls through to _caregiver_qa (free-text
+# the not-yet-real examples today falls through to the agent (free-text
 # chat) with no guard on that path, same known gap as an unmatched command
 # always had, just now reachable via an example shown to them directly.
 CAREGIVER_LINK_ACTIVATED_GREETING = {

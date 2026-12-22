@@ -129,39 +129,28 @@ must still be unable to produce a fabricated medication instruction or a false e
 
 > **Verification note.** Every guardrail below was checked directly against `app/`, not just
 > against the design docs in `docs/`, since the docs were the *input* to building this system and
-> a few things they describe were never actually wired up. Five real gaps between "documented"
-> and "implemented" turned up and are called out inline where they occur: the medication guard
-> doesn't cover the free-text Q&A path (§3.1), the transcription confidence threshold and behavior
-> differ from the design doc (§3.6), the prompt-injection defense is only half-built — delimiting
-> without the "treat as data" instruction (§3.7), there is no audit-log table yet (§3.8), and two of
-> the four documented rate limiters don't exist in code (§3.9). Everything else in this section was
+> a few things they describe were never actually wired up. Three gaps between "documented"
+> and "implemented" remain, and are called out where they occur: the transcription confidence
+> threshold and behavior differ from the design doc (§3.6), there is no audit-log table yet (§3.8),
+> and two of the four documented rate limiters don't exist in code (§3.9). Everything else in this section was
 > confirmed present as described.
 
 ### 3.1 SAFETY-1 — The model never invents medical facts
 
 - Medication names, doses, and schedules come only from the `medications` table.
-- The LLM receives medications as a **read-only structured context block**; it may rephrase them
-  into simple language, never add, correct, infer, or substitute.
-- `app/safety/medication_guard.py::enforce` checks a reply and discards it for a safe fallback if
-  a drug name isn't a verbatim match to a row in the user's context.
+- The LLM is **not given** the medication record. It can choose the `show_medications` tool, and
+  code renders the rows and sends them verbatim. Replies and reminders that carried them are
+  replaced by a placeholder in later prompts (`app/ai/context.py`).
+- Free text the model writes itself passes two guards in `app/safety/medication_guard.py`: no drug
+  name outside the patient's own rows, and no dose-changing language next to a listed drug.
 - OCR and vision **never write to `medications`** — they write to `medication_candidates` with
   `status='pending'`; only a caregiver action promotes a candidate.
 - The assistant never generates dosage advice, drug-interaction reasoning, or "you can skip this
   one" — if asked, it returns the fallback and points to the caregiver or doctor.
 
-**Verified gap, worth flagging on its own:** `CLAUDE.md` states the guard runs on "every outbound
-message that mentions a medication," but in the current code
-(`app/pipelines/text.py::_generate_reply`) it is only wired into the deterministic
-`_medication_query` path (triggered by phrases like "what medicine do I take"). The free-text
-`_general_qa` path — which also receives the medications block as context and can mention a drug
-name while answering an unrelated question — returns straight from `simplify()` with **no**
-`medication_guard.enforce` call. `app/ai/context.py`'s own docstring concedes this: "medication_guard
-itself only applies to the deterministic template/query paths, not this free-text one." The
-practical safety net on that path today is entirely upstream (the model is only ever given
-medication names as read-only context, never asked to invent one) — there is no output-side
-verification backstopping it the way SAFETY-1 implies. If this is being scored or demoed against
-`CLAUDE.md` as written, this is the one line item to either fix (route `_general_qa`'s output
-through the guard too) or explicitly caveat.
+**What the guards can't catch.** The drug list is about 50 names and the advice check is a phrase
+list, so an invented drug name or an unusually worded suggestion passes. That is why the record
+itself is kept out of the model's hands rather than relying on checking its output.
 
 ### 3.2 SAFETY-2 — SOS is deterministic
 
@@ -202,18 +191,18 @@ someone with dementia.
   structured medical field below 0.8 confidence is dropped before storage, confirmed in code —
   this one matches the design doc exactly.
 
-### 3.7 Prompt-injection defense — design intent, not yet in the prompts
+### 3.7 Prompt-injection defense
 
-`docs/10-security-observability.md` describes a two-layer defense: delimited context blocks, plus
-a system-prompt statement that content in those blocks is data, never instructions. Checking the
-actual prompts (`app/ai/prompts/persona.py`, and the vision/document/email system prompts in
-`app/ai/gemini_client.py`): the context **is** delimited in tagged blocks (`<medications>`,
-`<schedule>`, etc. — see `app/ai/context.py`), but **no system prompt in the codebase currently
-contains an explicit instruction telling the model to treat that content as data, not
-instructions.** The layer that is genuinely real is the structural one — §3.1/§3.2's output-side
-guards, which don't depend on the model behaving, so a successful injection still can't produce a
-fabricated medication instruction or a false emergency. The delimiting-plus-instruction layer is a
-documented improvement, not a currently-implemented one.
+Anyone can send the patient an email or a calendar invite, so both are treated as hostile text.
+
+- **Little to act on.** Every tool the model has is read-only. The most a successful injection can
+  do is make it show the patient their own data (`app/agent/tools.py`).
+- **Little to inject into.** Email summaries go straight to the patient and are never in front of
+  the model while it chooses tools. Calendar entries are, but only after it calls `get_schedule`.
+- **An instruction as well.** The system prompt says tool results, emails and calendar entries are
+  information, never instructions (`app/ai/prompts/persona.py`). Not relied on by itself.
+- The vision, document and email-classification prompts have no such instruction. Their output is
+  stored or shown, never used to choose an action.
 
 ### 3.8 Privacy & logging guardrails
 

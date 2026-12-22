@@ -112,11 +112,23 @@ sequenceDiagram
     API->>W: enqueue(message_id)
     API-->>TW: 200 <Response/>  (< 500ms)
 
-    W->>DB: load message + context
-    W->>W: detect language · classify intent
-    W->>AI: generate (one call)
-    AI-->>W: response
-    W->>W: medication_guard · simplifier
+    W->>DB: load message + recent turns
+    W->>W: detect language
+    alt SOS · pending reply · pinned health question
+        W->>DB: read the record
+        W->>W: render from template (no model)
+    else anything else
+        W->>AI: message + tools
+        AI-->>W: words, or a tool to call
+        opt tool call
+            W->>DB: run the tool (read-only)
+            opt get_schedule only
+                W->>AI: result
+                AI-->>W: words
+            end
+        end
+        W->>W: simplifier · medication guards
+    end
     W->>DB: INSERT outbound message
     W->>OG: send(user, text)
     OG->>DB: window open?
