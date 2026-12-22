@@ -27,6 +27,10 @@ MAX_SEND_ATTEMPTS = 3
 _last_send_at = 0.0
 _throttle_lock = asyncio.Lock()
 
+# asyncio keeps only weak references to tasks, so one nobody holds can be
+# garbage-collected before it finishes.
+_typing_indicator_tasks: set[asyncio.Task] = set()
+
 
 def window_open(user: User) -> bool:
     if user.last_inbound_at is None:
@@ -203,12 +207,29 @@ async def send_audio(
     return message
 
 
-async def send_typing_indicator(message_sid: str) -> None:
-    """Not a persisted message and not subject to the throttle/window rules
+def start_typing_indicator(message_sid: str) -> None:
+    """Returns immediately; the call to Twilio runs alongside the reply. It is
+    a beta API with a 5s timeout, and awaiting it held up every reply by that
+    long on a bad day, SOS included (SAFETY-2).
+
+    The cost: if Twilio is slower than our own reply, "typing..." can appear
+    after the answer, until WhatsApp clears it (25s at most).
+
+    Not a persisted message and not subject to the throttle/window rules
     above - a side signal on the inbound message, not an outbound send. Kept
     behind this module anyway (CHANNEL-1) so provider access stays in one place."""
-    with telemetry.span("outbound.typing_indicator", kind=telemetry.SpanKind.CLIENT):
-        await provider.send_typing_indicator(message_sid)
+    task = asyncio.create_task(_send_typing_indicator(message_sid))
+    _typing_indicator_tasks.add(task)
+    task.add_done_callback(_typing_indicator_tasks.discard)
+
+
+async def _send_typing_indicator(message_sid: str) -> None:
+    try:
+        with telemetry.span("outbound.typing_indicator", kind=telemetry.SpanKind.CLIENT):
+            await provider.send_typing_indicator(message_sid)
+    except Exception:
+        # Nothing awaits this task, so nothing else would report it.
+        logger.warning("typing_indicator_failed", message_sid=message_sid)
 
 
 async def send_urgent(to_phone_e164: str, body: str) -> str | None:
