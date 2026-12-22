@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.reminder import Reminder
 from app.db.session import async_session
@@ -12,6 +13,7 @@ logger = get_logger(__name__)
 UNACK_THRESHOLD = timedelta(minutes=30)
 
 
+@telemetry.observed_job("ack_watchdog")
 async def check_unacked_reminders() -> None:
     """Every 10 minutes (§09): medication reminders unacked >30 min get a
     structured, alertable log line. No caregiver-notification channel exists

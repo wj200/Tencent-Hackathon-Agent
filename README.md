@@ -59,6 +59,7 @@ Every numbered section from the original brief is covered. Mapping:
 | 16, 18 | Railway deployment, folder structure | `docs/12-deployment-and-structure.md` |
 | 25 | Development roadmap and milestones | `docs/13-roadmap.md` |
 | 26, 27, 28, 29 | Cost analysis, scalability, risks, future work | `docs/14-cost-scale-risks.md` |
+| — | Agent observability: tracing, metrics, setup | `docs/18-agent-observability.md` |
 | 30 | All Mermaid diagrams | `docs/15-diagrams.md` |
 
 ---

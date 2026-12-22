@@ -3,6 +3,7 @@ import uuid
 from app.channels import media as media_channel
 from app.channels import outbound
 from app.channels.base import MediaRef
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.media import MediaFile, Transcript
 from app.db.models.message import Message
@@ -87,6 +88,7 @@ async def handle(
         if result is None or not result.get("transcript", "").strip():
             # Empty or nonsense transcript: ask the user to repeat, don't guess (§06 §6.1).
             logger.warning("voice_transcript_empty", user_id=str(user_id))
+            telemetry.record_degraded("voice_unclear")
             reply = VOICE_UNCLEAR.get(user.preferred_language, VOICE_UNCLEAR["en"])
             await outbound.send_text(session, user, conversation.id, reply)
             await session.commit()

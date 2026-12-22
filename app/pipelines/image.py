@@ -8,6 +8,7 @@ from app.ai import gemini_client
 from app.channels import media as media_channel
 from app.channels import outbound
 from app.channels.base import MediaRef
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.location import LocationPing
 from app.db.models.media import MediaFile
@@ -33,6 +34,10 @@ logger = get_logger(__name__)
 
 # §06 §6.4: only use a location_ping this fresh as scene context.
 LOCATION_HINT_MAX_AGE = timedelta(hours=1)
+
+# `kind` is free text from the model, so it's checked against what the prompt
+# asked for before being used as a telemetry label (docs/18).
+_VISION_KINDS = frozenset({"pill_bottle", "prescription", "document", "scene", "person", "other"})
 
 
 async def _recent_location_hint(session: AsyncSession, user_id: uuid.UUID) -> str | None:
@@ -141,6 +146,7 @@ async def handle(
             return
 
         if bloodwork_patient is not None:
+            telemetry.record_intent("caregiver_command")
             # Bypasses _route_by_kind entirely (see the comment above) -
             # `result["kind"]` is deliberately ignored here, only the OCR'd
             # text_verbatim is used. No AI summary is generated (same
@@ -208,6 +214,9 @@ async def _route_by_kind(
     reply_language: str,
 ) -> str:
     kind = result.get("kind")
+    telemetry.record_intent(
+        f"image.{kind if kind in _VISION_KINDS else 'unknown'}", decided_by="model"
+    )
 
     if kind == "pill_bottle":
         await candidates_service.create_candidate(

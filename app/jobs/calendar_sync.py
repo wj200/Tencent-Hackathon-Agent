@@ -1,5 +1,6 @@
 from sqlalchemy import select
 
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.google import OAuthToken
 from app.db.session import async_session
@@ -8,6 +9,7 @@ from app.google.calendar import sync_user_calendar
 logger = get_logger(__name__)
 
 
+@telemetry.observed_job("sync_calendar")
 async def sync_all_calendars() -> list[dict]:
     """Every 15 minutes (§04 §4.3): re-list each connected user's primary
     calendar and upsert calendar_events. Returns a per-user result list so the

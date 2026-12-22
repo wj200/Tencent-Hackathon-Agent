@@ -84,6 +84,10 @@ DEFAULT_TIMEZONE=Asia/Singapore
 LOG_LEVEL=INFO
 ENVIRONMENT=production
 DEMO_MODE=false
+
+# Observability - optional, see docs/18
+OTEL_EXPORTER_OTLP_ENDPOINT=
+OTEL_EXPORTER_OTLP_HEADERS=
 ```
 
 `PUBLIC_BASE_URL` is load-bearing twice: Twilio signature validation and the media URLs Twilio

@@ -2,6 +2,7 @@ import uuid
 
 from app.channels import outbound
 from app.channels.base import InboundMessage
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.pipelines import contact as contact_pipeline
 from app.pipelines import demo as demo_pipeline
@@ -21,6 +22,31 @@ async def route_inbound(
     message_id: uuid.UUID,
     inbound: InboundMessage,
     is_demo_new_patient: bool = False,
+    traceparent: str | None = None,
+) -> None:
+    with telemetry.agent_turn(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        kind=inbound.kind,
+        trigger="inbound_message",
+        traceparent=traceparent,
+    ):
+        await _dispatch(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            inbound=inbound,
+            is_demo_new_patient=is_demo_new_patient,
+        )
+
+
+async def _dispatch(
+    *,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    message_id: uuid.UUID,
+    inbound: InboundMessage,
+    is_demo_new_patient: bool,
 ) -> None:
     # Fired once here (not per-pipeline) so every kind - text, voice, image,
     # etc. - shows "typing..." while the slow work (Gemini, STT, OCR) runs.
@@ -73,6 +99,7 @@ async def route_inbound(
         return
 
     if inbound.kind == "location" and inbound.coords:
+        telemetry.record_intent("location", decided_by="modality")
         await location_pipeline.handle(
             user_id=user_id,
             conversation_id=conversation_id,
@@ -83,6 +110,7 @@ async def route_inbound(
         return
 
     if inbound.kind == "contact" and inbound.media:
+        telemetry.record_intent("contact_card", decided_by="modality")
         await contact_pipeline.handle(
             user_id=user_id,
             conversation_id=conversation_id,

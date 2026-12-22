@@ -31,7 +31,7 @@ for the webhook, OAuth, media serving, and operations. Anything marked **interna
 | `GET` | `/health` | none | Liveness. Returns 200 if the process is up. Railway health check target. |
 | `GET` | `/health/ready` | none | Readiness: DB reachable, scheduler running, ffmpeg present. |
 | `GET` | `/health/deps` | internal | Probes Twilio, Gemini, Google, TTS. **Run this before the demo.** |
-| `GET` | `/metrics` | internal | Counters: messages in/out, pipeline latencies, AI tokens, queue depth. |
+| — | `/metrics` | — | Not built. Metrics are pushed over OpenTelemetry instead (docs/18). |
 
 ### Internal / debug
 

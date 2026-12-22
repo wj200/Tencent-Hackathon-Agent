@@ -1,6 +1,7 @@
 from sqlalchemy import select
 
 from app.channels import outbound
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.user import User
 from app.db.session import async_session
@@ -10,6 +11,7 @@ from app.services import conversation as conversation_service
 logger = get_logger(__name__)
 
 
+@telemetry.observed_job("location_check_in")
 async def send_checkin_requests() -> int:
     """§07 §7.10 / §09: pull-based check-in - 'where are you now?' at
     scheduled times, since WhatsApp only gives a location on request, never

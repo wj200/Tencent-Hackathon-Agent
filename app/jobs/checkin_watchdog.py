@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels import outbound
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.location import LocationPing
 from app.db.models.message import Message
@@ -28,6 +29,7 @@ async def _has_ping_since(session: AsyncSession, user_id: uuid.UUID, since: date
     return result.scalar_one_or_none() is not None
 
 
+@telemetry.observed_job("checkin_watchdog")
 async def check_stale_checkins() -> None:
     """Every 5 minutes (§09): a check-in prompt (jobs/location_checkin.py)
     unanswered for 20+ minutes gets the emergency contacts notified once -

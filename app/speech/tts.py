@@ -2,6 +2,7 @@ import hashlib
 from pathlib import Path
 from typing import Protocol
 
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.speech import audio
@@ -36,17 +37,19 @@ async def synthesize(text: str, *, language: str) -> str:
     ogg_filename = f"{_cache_key(text, voice, DEFAULT_RATE)}.ogg"
     ogg_path = Path(settings.tts_cache_root) / ogg_filename
 
-    if ogg_path.exists():
+    cached = ogg_path.exists()
+    with telemetry.span("tts.synthesize", attributes={"app.tts.cache_hit": cached}):
+        if cached:
+            return ogg_filename
+
+        ogg_path.parent.mkdir(parents=True, exist_ok=True)
+        mp3_path = str(ogg_path.with_suffix(".mp3"))
+        try:
+            await edge_tts_provider.synthesize_mp3(
+                text, voice=voice, rate=DEFAULT_RATE, output_path=mp3_path
+            )
+            await audio.transcode_tts_to_ogg(mp3_path, str(ogg_path))
+        finally:
+            Path(mp3_path).unlink(missing_ok=True)
+
         return ogg_filename
-
-    ogg_path.parent.mkdir(parents=True, exist_ok=True)
-    mp3_path = str(ogg_path.with_suffix(".mp3"))
-    try:
-        await edge_tts_provider.synthesize_mp3(
-            text, voice=voice, rate=DEFAULT_RATE, output_path=mp3_path
-        )
-        await audio.transcode_tts_to_ogg(mp3_path, str(ogg_path))
-    finally:
-        Path(mp3_path).unlink(missing_ok=True)
-
-    return ogg_filename

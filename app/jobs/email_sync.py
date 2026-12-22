@@ -1,5 +1,6 @@
 from sqlalchemy import select
 
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.google import OAuthToken
 from app.db.session import async_session
@@ -8,6 +9,7 @@ from app.google.gmail import sync_user_gmail
 logger = get_logger(__name__)
 
 
+@telemetry.observed_job("sync_gmail")
 async def sync_all_gmail() -> list[dict]:
     """Every 15 minutes (§04 §4.2): classify only newly-seen messages per
     connected account. Returns a per-user result list so the internal

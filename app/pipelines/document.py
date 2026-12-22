@@ -7,6 +7,7 @@ from app.channels import media as media_channel
 from app.channels import outbound
 from app.channels.base import MediaRef
 from app.channels.media import MediaTooLargeError
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.media import MediaFile
 from app.db.models.user import User
@@ -37,6 +38,10 @@ logger = get_logger(__name__)
 # routinely introduces or changes medications. appointment_letter/other
 # excluded: no medical instruction content expected there.
 _MEDICATION_RELEVANT_DOC_KINDS = frozenset({"prescription", "lab_report", "discharge_note"})
+
+# Same reasoning as image.py's _VISION_KINDS: model output, so bounded before
+# it becomes a telemetry label.
+_DOC_KINDS = _MEDICATION_RELEVANT_DOC_KINDS | {"appointment_letter", "other"}
 
 _DOC_KIND_LABEL_EN = {
     "prescription": "a prescription",
@@ -195,6 +200,12 @@ async def handle(
             await outbound.send_text(session, user, conversation_id, reply, meta=meta)
             await session.commit()
             return
+
+        if bloodwork_patient is not None:
+            telemetry.record_intent("caregiver_command")
+        else:
+            doc_kind = result["doc_kind"] if result["doc_kind"] in _DOC_KINDS else "unknown"
+            telemetry.record_intent(f"document.{doc_kind}", decided_by="model")
 
         await documents_service.create_document(
             session,

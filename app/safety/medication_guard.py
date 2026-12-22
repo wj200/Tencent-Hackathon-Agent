@@ -1,5 +1,6 @@
 import re
 
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.medication import Medication
 
@@ -23,7 +24,9 @@ def enforce(text: str, medications: list[Medication], *, fallback: str) -> str:
     for medication in medications:
         if medication.name and medication.name not in text:
             logger.error("medication_guard_rejected", medication_id=str(medication.id))
+            telemetry.record_guardrail("medication_completeness", blocked=True)
             return fallback
+    telemetry.record_guardrail("medication_completeness", blocked=False)
     return text
 
 
@@ -120,7 +123,9 @@ def screen_for_unlisted_medication(
         token = match.lower()
         if token in _KNOWN_DRUG_NAMES and token not in allowed:
             logger.error("medication_guard_unlisted_drug_blocked")
+            telemetry.record_guardrail("unlisted_medication", blocked=True)
             return fallback
+    telemetry.record_guardrail("unlisted_medication", blocked=False)
     return text
 
 
@@ -191,5 +196,7 @@ def screen_for_dosage_advice(text: str, medications: list[Medication], *, fallba
     names_a_medication = any(m.name and m.name in text for m in medications)
     if names_a_medication and _DOSAGE_ADVICE_RE.search(text):
         logger.error("medication_guard_dosage_advice_blocked")
+        telemetry.record_guardrail("dosage_advice", blocked=True)
         return fallback
+    telemetry.record_guardrail("dosage_advice", blocked=False)
     return text

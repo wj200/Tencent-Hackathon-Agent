@@ -13,6 +13,7 @@ from app.ai.prompts.persona import (
     PERSONA_ZH,
 )
 from app.channels import outbound
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.models.contact import Contact
@@ -230,12 +231,14 @@ async def _general_qa(
     text: str,
     reply_language: str,
 ) -> str:
-    history = await conversation_service.get_recent_messages(
-        session, conversation_id=conversation_id, exclude_message_id=message_id
-    )
-    events = await calendar_service.get_schedule_window(session, user.id, tz_name=user.timezone)
-    active_medications = await medications_service.get_active_medications(session, user.id)
-    important_emails = await email_service.get_important_emails(session, user.id)
+    with telemetry.span("context.retrieve") as span:
+        history = await conversation_service.get_recent_messages(
+            session, conversation_id=conversation_id, exclude_message_id=message_id
+        )
+        events = await calendar_service.get_schedule_window(session, user.id, tz_name=user.timezone)
+        active_medications = await medications_service.get_active_medications(session, user.id)
+        important_emails = await email_service.get_important_emails(session, user.id)
+        telemetry.record_context(span, history, events, active_medications, important_emails)
     context_block = build_context(
         user=user,
         history=history,
@@ -289,14 +292,16 @@ async def _caregiver_qa(
     reminder state, neither of which apply to a caregiver asking in the third
     person about someone else's data. Everything caregiver-side goes through
     this one path until dedicated caregiver commands exist (§17 §5)."""
-    history = await conversation_service.get_recent_messages(
-        session, conversation_id=conversation_id, exclude_message_id=message_id
-    )
-    events = await calendar_service.get_schedule_window(
-        session, patient.id, tz_name=patient.timezone
-    )
-    active_medications = await medications_service.get_active_medications(session, patient.id)
-    important_emails = await email_service.get_important_emails(session, patient.id)
+    with telemetry.span("context.retrieve") as span:
+        history = await conversation_service.get_recent_messages(
+            session, conversation_id=conversation_id, exclude_message_id=message_id
+        )
+        events = await calendar_service.get_schedule_window(
+            session, patient.id, tz_name=patient.timezone
+        )
+        active_medications = await medications_service.get_active_medications(session, patient.id)
+        important_emails = await email_service.get_important_emails(session, patient.id)
+        telemetry.record_context(span, history, events, active_medications, important_emails)
     context_block = build_context(
         user=patient,
         history=history,
@@ -607,46 +612,57 @@ async def _generate_reply(
     reply_language: str,
 ) -> Reply:
     if _CONNECT_GOOGLE_RE.search(text):
+        telemetry.record_intent("connect_google")
         return Reply(await _connect_google(session, user, reply_language))
 
     if _YES_RE.match(text) or _NO_RE.match(text):
         contact_reply = await _confirm_contact_question(session, user, text, reply_language)
         if contact_reply is not None:
+            telemetry.record_intent("contact_confirmation")
             return contact_reply
         # No pending contact question - fall through normally.
 
     if _ACK_RE.match(text):
         ack_reply = await _ack_reminder(session, user, message_id, reply_language)
         if ack_reply is not None:
+            telemetry.record_intent("reminder_ack")
             return Reply(ack_reply)
         # No pending reminder - "ok" was just a normal reply, fall through.
 
     if _MEDICATION_QUERY_RE.search(text):
+        telemetry.record_intent("medication_query")
         return Reply(await _medication_query(session, user, reply_language))
 
     if _APPOINTMENT_QUERY_RE.search(text):
+        telemetry.record_intent("appointment_query")
         return Reply(await _appointment_query(session, user, reply_language, for_caregiver=False))
 
     if _EMAIL_QUERY_RE.search(text):
+        telemetry.record_intent("email_query")
         return Reply(await _email_query(session, user, reply_language))
 
     # §17 §7: checked in this order so "what's my blood type from the
     # bloodwork" (both substrings present) gets the more specific answer.
     if _BLOOD_TYPE_QUERY_RE.search(text):
+        telemetry.record_intent("blood_type_query")
         return Reply(await _blood_type_query(session, user, reply_language, for_caregiver=False))
 
     if _BLOODWORK_QUERY_RE.search(text):
+        telemetry.record_intent("bloodwork_query")
         return Reply(await _bloodwork_query(session, user, reply_language, for_caregiver=False))
 
     if _HOME_ADDRESS_QUERY_RE.search(text):
+        telemetry.record_intent("home_address_query")
         return Reply(await _home_address_query(session, user, reply_language, for_caregiver=False))
 
     if _REPEAT_RE.search(text):
         last = await conversation_service.get_last_outbound_message(session, user.id)
         if last is not None and last.body:
+            telemetry.record_intent("repeat_last")
             return Reply(last.body)
         # Nothing to repeat yet - fall through to general_qa rather than go silent.
 
+    telemetry.record_intent("general_qa", decided_by="fallthrough")
     return Reply(
         await _general_qa(session, user, conversation_id, message_id, text, reply_language)
     )
@@ -685,6 +701,7 @@ async def handle(
         if message is not None:
             message.detected_language = stored_label
             await session.flush()
+        telemetry.record_language(stored_label or "unknown")
 
         # §17 role detection: a role='patient' user (the server default,
         # app/db/models/user.py) whose phone now matches a contacts row with
@@ -698,6 +715,7 @@ async def handle(
         if user.role == "patient":
             linked_patient = await find_linked_patient(session, user.phone_e164)
             if linked_patient is not None:
+                telemetry.record_intent("caregiver_activation")
                 user.role = "caregiver"
                 await session.flush()
                 logger.info(
@@ -727,6 +745,7 @@ async def handle(
                 return
 
         if sos.is_sos_trigger(text):
+            telemetry.record_intent("sos")
             # CLAUDE.md SAFETY-2: deterministic, checked before every other
             # intent and before any LLM call - an outage elsewhere in this
             # function must never be able to swallow an SOS. Applies to
@@ -764,36 +783,43 @@ async def handle(
                     session, user, linked_patient, message_id, text, reply_language
                 )
                 if command_reply is not None:
+                    telemetry.record_intent("caregiver_command")
                     reply = command_reply
                 elif _MEDICATION_QUERY_RE.search(text):
+                    telemetry.record_intent("medication_query")
                     reply = Reply(
                         await _caregiver_medication_query(session, linked_patient, reply_language)
                     )
                 elif _APPOINTMENT_QUERY_RE.search(text):
+                    telemetry.record_intent("appointment_query")
                     reply = Reply(
                         await _appointment_query(
                             session, linked_patient, reply_language, for_caregiver=True
                         )
                     )
                 elif _BLOOD_TYPE_QUERY_RE.search(text):
+                    telemetry.record_intent("blood_type_query")
                     reply = Reply(
                         await _blood_type_query(
                             session, linked_patient, reply_language, for_caregiver=True
                         )
                     )
                 elif _BLOODWORK_QUERY_RE.search(text):
+                    telemetry.record_intent("bloodwork_query")
                     reply = Reply(
                         await _bloodwork_query(
                             session, linked_patient, reply_language, for_caregiver=True
                         )
                     )
                 elif _HOME_ADDRESS_QUERY_RE.search(text):
+                    telemetry.record_intent("home_address_query")
                     reply = Reply(
                         await _home_address_query(
                             session, linked_patient, reply_language, for_caregiver=True
                         )
                     )
                 else:
+                    telemetry.record_intent("caregiver_qa", decided_by="fallthrough")
                     reply = Reply(
                         await _caregiver_qa(
                             session,

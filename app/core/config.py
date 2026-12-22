@@ -56,6 +56,18 @@ class Settings(BaseSettings):
     media_signing_key: str
     admin_token: str
 
+    # Observability (docs/18). Standard OpenTelemetry variable names, so any
+    # vendor's setup snippet pastes in unchanged. No endpoint = nothing is
+    # exported. The metrics pair is only for sending metrics somewhere other
+    # than traces: Langfuse, for one, accepts metrics and discards them.
+    otel_service_name: str = "dementia-assistant"
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_exporter_otlp_headers: str | None = None
+    otel_exporter_otlp_metrics_endpoint: str | None = None
+    otel_exporter_otlp_metrics_headers: str | None = None
+    # Injected by Railway. Tags each trace with the deploy that produced it.
+    railway_git_commit_sha: str | None = None
+
     # App
     public_base_url: str
     default_timezone: str = "Asia/Singapore"

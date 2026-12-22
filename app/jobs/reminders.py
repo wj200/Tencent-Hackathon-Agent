@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels import outbound
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.medication import Medication
 from app.db.models.reminder import Reminder
@@ -75,7 +76,9 @@ async def fire_one(session: AsyncSession, reminder: Reminder) -> bool:
         return False
 
     if reminder.kind == "medication":
-        ok = await _fire_medication_reminder(session, user, reminder)
+        with telemetry.agent_turn(user_id=user.id, kind="reminder", trigger="schedule"):
+            telemetry.record_intent("medication_reminder")
+            ok = await _fire_medication_reminder(session, user, reminder)
     else:
         # appointment/routine/shopping reminders land in a later milestone.
         logger.info("reminder_kind_not_yet_handled", kind=reminder.kind)
@@ -98,6 +101,7 @@ async def fire_one(session: AsyncSession, reminder: Reminder) -> bool:
     return ok
 
 
+@telemetry.observed_job("fire_due_reminders")
 async def fire_due_reminders() -> None:
     """Every 60s (§09): fire everything due."""
     async with async_session() as session:

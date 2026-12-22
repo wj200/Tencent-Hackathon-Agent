@@ -20,5 +20,14 @@ services:
       - db
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
+  # Opt-in: docker compose --profile observability up
+  # Traces, metrics and Grafana in one container (login admin/admin). Local
+  # only - its data goes when the container does. See docs/18.
+  observability:
+    image: grafana/otel-lgtm:latest
+    profiles: ["observability"]
+    ports:
+      - "3000:3000"
+
 volumes:
   db_data:

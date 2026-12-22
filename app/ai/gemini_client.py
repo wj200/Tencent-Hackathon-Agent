@@ -8,6 +8,7 @@ import uuid
 from google import genai
 from google.genai import types
 
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.models.ai_usage import AIUsage
@@ -101,20 +102,47 @@ async def _call_model(
     that actually calls the Gemini SDK (§12: THE ONLY MODULE THAT CALLS
     GEMINI). Returns the raw response on success, None on any failure;
     callers extract .text themselves since text vs audio-transcription
-    callers parse it differently."""
-    await _rate_limiter.acquire()
+    callers parse it differently.
 
+    The span covers the whole wait the user experiences: our own rate limiter,
+    every retry, and the backoff between them."""
+    with telemetry.span("gemini.call", attributes={"app.pipeline": pipeline}) as span:
+        queued_at = time.monotonic()
+        await _rate_limiter.acquire()
+        waited_ms = int((time.monotonic() - queued_at) * 1000)
+        telemetry.set_attributes(span, {"app.gemini.rate_limit_wait_ms": waited_ms})
+        return await _request_with_retries(
+            system_prompt=system_prompt,
+            contents=contents,
+            pipeline=pipeline,
+            model=model,
+            user_id=user_id,
+            timeout_seconds=timeout_seconds,
+        )
+
+
+async def _request_with_retries(
+    *,
+    system_prompt: str,
+    contents,
+    pipeline: str,
+    model: str,
+    user_id: uuid.UUID | None,
+    timeout_seconds: int,
+):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         start = time.monotonic()
         try:
-            response = await asyncio.wait_for(
-                _client.aio.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(system_instruction=system_prompt),
-                ),
-                timeout=timeout_seconds,
-            )
+            with telemetry.llm_request(model=model, pipeline=pipeline, attempt=attempt) as span:
+                response = await asyncio.wait_for(
+                    _client.aio.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(system_instruction=system_prompt),
+                    ),
+                    timeout=timeout_seconds,
+                )
+                telemetry.record_llm_response(span, response, model=model, pipeline=pipeline)
         except TimeoutError:
             latency_ms = int((time.monotonic() - start) * 1000)
             logger.warning("gemini_timeout", pipeline=pipeline, attempt=attempt)
@@ -127,6 +155,7 @@ async def _call_model(
                 latency_ms=latency_ms,
                 outcome="timeout",
             )
+            telemetry.record_degraded("gemini_timeout")
             return None
         except Exception as exc:
             latency_ms = int((time.monotonic() - start) * 1000)
@@ -156,6 +185,7 @@ async def _call_model(
                 latency_ms=latency_ms,
                 outcome="failed",
             )
+            telemetry.record_degraded("gemini_failed")
             return None
         else:
             latency_ms = int((time.monotonic() - start) * 1000)
@@ -169,6 +199,10 @@ async def _call_model(
                 latency_ms=latency_ms,
                 outcome="success",
             )
+            if not response.text:
+                # A "successful" call with nothing in it, e.g. blocked by
+                # Gemini's own safety filter - finish_reasons says which.
+                telemetry.record_degraded("gemini_empty")
             return response
 
     return None
@@ -219,6 +253,7 @@ def _parse_transcription_json(raw: str) -> dict | None:
         }
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         logger.warning("gemini_transcription_parse_failed")
+        telemetry.record_degraded("gemini_unparseable")
         return None
 
 
@@ -299,6 +334,7 @@ def _parse_classification_json(raw: str) -> list[dict] | None:
         ]
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         logger.warning("gemini_classification_parse_failed")
+        telemetry.record_degraded("gemini_unparseable")
         return None
 
 
@@ -355,6 +391,7 @@ def _parse_vision_json(raw: str) -> dict | None:
         }
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         logger.warning("gemini_vision_parse_failed")
+        telemetry.record_degraded("gemini_unparseable")
         return None
 
 
@@ -432,6 +469,7 @@ def _parse_document_json(raw: str) -> dict | None:
         }
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         logger.warning("gemini_document_parse_failed")
+        telemetry.record_degraded("gemini_unparseable")
         return None
 
 
@@ -564,10 +602,12 @@ def _parse_medication_schedule_json(raw: str) -> dict | None:
         label_zh = str(data.get("label_zh", "")).strip()
         if not _SCHEDULE_RRULE_RE.match(rrule) or not label_en or not label_zh:
             logger.warning("gemini_medication_schedule_invalid_shape")
+            telemetry.record_degraded("gemini_unparseable")
             return None
         return {"rrule": rrule, "label_en": label_en, "label_zh": label_zh}
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         logger.warning("gemini_medication_schedule_parse_failed")
+        telemetry.record_degraded("gemini_unparseable")
         return None
 
 

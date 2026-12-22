@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels import outbound
+from app.core import telemetry
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.models.location import LocationPing
@@ -157,6 +158,7 @@ async def trigger(
         )
         await session.flush()
         logger.warning("sos_triggered_no_contacts", user_id=str(user.id))
+        telemetry.record_sos("no_contacts")
         return _pick(SOS_NO_CONTACT, reply_language)
 
     already_notified = await _recently_notified_contact_ids(session, user.id)
@@ -199,6 +201,7 @@ async def trigger(
         contacts_notified=sum(1 for e in notified_entries if e["outcome"] == "sent"),
         reached_someone=reached_someone,
     )
+    telemetry.record_sos("reached" if reached_someone else "send_failed")
 
     if not reached_someone:
         # Every attempt genuinely failed this round - never claim help is
@@ -266,6 +269,7 @@ async def _trigger_demo(
     )
     await session.flush()
     logger.warning("sos_triggered_demo", user_id=str(user.id))
+    telemetry.record_sos("demo")
 
     return _pick(SOS_CONFIRMATION, reply_language).format(
         name=_pick(DEMO_SOS_CAREGIVER_LABEL, reply_language)

@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app.core import telemetry
 from app.core.logging import get_logger
 from app.db.models.google import OAuthToken
 from app.db.session import async_session
@@ -12,6 +13,7 @@ logger = get_logger(__name__)
 REFRESH_WINDOW = timedelta(minutes=5)
 
 
+@telemetry.observed_job("refresh_google_tokens")
 async def refresh_google_tokens() -> None:
     """Every 10 minutes (§04): refresh anything expiring within 5 minutes."""
     async with async_session() as session:
