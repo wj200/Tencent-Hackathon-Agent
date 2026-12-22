@@ -144,10 +144,10 @@ async def handle_command(
     reply_language: str,
 ) -> Reply | None:
     """§17: top-level caregiver command dispatcher, called from
-    text.py::handle before falling through to the agent. Returns None - not
-    a fallback Reply - when nothing here matched, same narrow-both-ends contract as every other regex handler in
-    this codebase (_ack_reminder, _confirm_contact_question): a caregiver
-    asking an ordinary question must not be swallowed by this dispatcher.
+    text.py::handle before falling through to the agent. Returns None - not a
+    fallback Reply - when nothing here matched, same narrow-both-ends contract
+    as _ack_reminder and _confirm_contact_question: a caregiver asking an
+    ordinary question must not be swallowed by this dispatcher.
     """
     flow = await _get_pending_flow(session, caregiver.id)
     if flow is not None:
